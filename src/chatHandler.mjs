@@ -44,6 +44,8 @@ export async function executeChatCompletion({
   det,
   currentCfg,
   runCliFn,
+  warmPool = null,
+  warmPoolCfg = null,
   extendedPath,
   timeoutMs,
   stats,
@@ -115,8 +117,9 @@ export async function executeChatCompletion({
       Boolean(CLI_PROVIDERS[attempt.provider]?.supportsStreaming) &&
       attemptProvCfg.streaming !== false;
 
-    const runOnce = (reasoningEffort) =>
-      runCliFn({
+    const effectiveWarmCfg = warmPoolCfg || currentCfg.warmPool || { enabled: false };
+    const runOnce = (reasoningEffort) => {
+      const invokeParams = {
         provider: attempt.provider,
         parsed: attemptParsed,
         model: attempt.model,
@@ -136,7 +139,12 @@ export async function executeChatCompletion({
               res.write(formatSseChunk({ id: completionId, model: streamModelLabel, content: delta }));
             }
           : null,
-      });
+      };
+      if (warmPool && effectiveWarmCfg.enabled) {
+        return warmPool.run(invokeParams, effectiveWarmCfg);
+      }
+      return runCliFn(invokeParams);
+    };
 
     try {
       const result = await runAttemptWithReasoningFallback({

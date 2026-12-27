@@ -1,7 +1,7 @@
 {
   "name": "cli-llm-gateway",
   "version": "1.0.0",
-  "description": "Zero-dependency local OpenAI-compatible HTTP gateway and minimalist dashboard for local AI CLI tools (OpenCode, Claude Code, Kiro, Codex, Antigravity, Mistral Vibe).",
+  "description": "Zero-dependency local OpenAI-compatible HTTP gateway and minimalist dashboard for local AI CLI tools (OpenCode, Claude Code, Kiro, Codex, Antigravity, Mistral Vibe, Kilo Code, Cursor).",
   "type": "module",
   "license": "MIT",
   "bin": {
@@ -30,8 +30,8 @@
     "start": "node src/server.mjs",
     "install:autostart": "node src/server.mjs install",
     "uninstall:autostart": "node src/server.mjs uninstall",
-    "test": "node --test tests/routing.test.mjs tests/providers.test.mjs tests/http.test.mjs tests/ui.test.mjs",
-    "prepack": "node --test tests/routing.test.mjs tests/providers.test.mjs tests/http.test.mjs tests/ui.test.mjs"
+    "test": "node --test tests/routing.test.mjs tests/providers.test.mjs tests/http.test.mjs tests/ui.test.mjs tests/warmPool.test.mjs",
+    "prepack": "node --test tests/routing.test.mjs tests/providers.test.mjs tests/http.test.mjs tests/ui.test.mjs tests/warmPool.test.mjs"
   },
   "keywords": [
     "openai",
@@ -42,6 +42,10 @@
     "claude-code",
     "kiro",
     "codex",
+    "antigravity",
+    "mistral-vibe",
+    "kilo-code",
+    "cursor",
     "local-first"
   ]
 }

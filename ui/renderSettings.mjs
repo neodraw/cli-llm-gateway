@@ -6,6 +6,8 @@ import { renderInfoButton } from './components.mjs';
 export function renderSettingsTab({ state, esc, ico }) {
   const fb = state.config?.fallback || { enabled: false, chain: ['', '', ''] };
   const fbChain = Array.isArray(fb.chain) ? fb.chain : ['', '', ''];
+  const wp = state.config?.warmPool || { enabled: false, ttlMs: 300_000 };
+  const wpActive = Array.isArray(state.warmPool?.active) ? state.warmPool.active : [];
   const installedProviders = (state.providers || []).filter(
     (p) => p.installed && state.config?.providers?.[p.id]?.enabled !== false,
   );
@@ -153,6 +155,52 @@ export function renderSettingsTab({ state, esc, ico }) {
           </label>
         </div>
         ${fallbackSlotsHtml}
+      </div>
+
+      <div class="settings-row settings-row-stack">
+        <div class="settings-row-head">
+          <span class="field-label-wrap">
+            <span class="heading-ico" aria-hidden="true">${ico('zap', 14)}</span>
+            <span class="field-label">${esc(t(state.lang, 'settingsWarmPoolLabel'))}</span>
+            ${renderInfoButton({
+              id: 'settings-warmpool',
+              label: t(state.lang, 'settingsWarmPoolLabel'),
+              text: t(state.lang, 'settingsWarmPoolHint'),
+              openInfoId: state.openInfoId,
+              esc,
+              ico,
+            })}
+          </span>
+          <label class="switch">
+            <input
+              type="checkbox"
+              data-action="toggle-warm-pool"
+              ${wp.enabled ? 'checked' : ''}
+            />
+            <span class="switch-track"></span>
+          </label>
+        </div>
+        ${
+          wp.enabled
+            ? `
+              <div class="fallback-chain">
+                <select class="select settings-select" data-field="warmPoolTtl" aria-label="${esc(t(state.lang, 'settingsWarmPoolTtl'))}">
+                  <option value="300000" ${(wp.ttlMs || 300_000) === 300_000 ? 'selected' : ''}>5 min</option>
+                  <option value="900000" ${wp.ttlMs === 900_000 ? 'selected' : ''}>15 min</option>
+                  <option value="1800000" ${wp.ttlMs === 1_800_000 ? 'selected' : ''}>30 min</option>
+                </select>
+                ${
+                  wpActive.length > 0
+                    ? `<span class="field-hint">${esc(t(state.lang, 'settingsWarmPoolActive'))}: ${esc(wpActive.map((a) => a.provider).join(', '))}</span>`
+                    : ''
+                }
+                <button class="btn-ghost" type="button" data-action="cooldown-warm-pool" ${wpActive.length === 0 ? 'disabled' : ''}>
+                  ${esc(t(state.lang, 'settingsWarmPoolCooldown'))}
+                </button>
+              </div>
+            `
+            : ''
+        }
       </div>
 
       <div class="section-divider"></div>

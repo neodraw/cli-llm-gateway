@@ -303,6 +303,27 @@ export function applyProviderSystemPrompt(parsed, providerSystemPrompt = '') {
 
 const SUPPORTED_LANGS = new Set(['en', 'ru', 'zh', 'ja', 'ko', 'es', 'de', 'fr', 'pt']);
 
+export const DEFAULT_WARM_POOL_TTL_MS = 300_000;
+export const MIN_WARM_POOL_TTL_MS = 30_000;
+export const MAX_WARM_POOL_TTL_MS = 3_600_000;
+export const WARM_POOL_SUPPORTED_PROVIDERS = Object.freeze([
+  'opencode',
+  'codex',
+  'claudecode',
+  'antigravity',
+]);
+
+export function normalizeWarmPoolConfig(raw = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const enabled = Boolean(src.enabled);
+  const rawTtl = Number(src.ttlMs);
+  const ttlMs =
+    Number.isFinite(rawTtl) && rawTtl > 0
+      ? Math.min(MAX_WARM_POOL_TTL_MS, Math.max(MIN_WARM_POOL_TTL_MS, Math.round(rawTtl)))
+      : DEFAULT_WARM_POOL_TTL_MS;
+  return { enabled, ttlMs };
+}
+
 export function normalizeToolMode(value) {
   const s = String(value || '').trim().toLowerCase();
   return s === 'safe-web' ? 'safe-web' : 'pure';
@@ -356,8 +377,9 @@ export function normalizeGatewayConfig(raw = {}) {
     enabled: Boolean(rawFallback.enabled),
     chain,
   };
+  const warmPool = normalizeWarmPoolConfig(raw?.warmPool);
   const apiKey = String(raw?.apiKey || '').trim();
-  return { lang, providers, fallback, apiKey };
+  return { lang, providers, fallback, warmPool, apiKey };
 }
 
 export function getEffectiveAvailableMap(detectedMap = {}, providerConfigs = {}) {

@@ -126,6 +126,7 @@ export function bindDashboardEvents({
 
     if (action === 'refresh') return api.fetchAll({ refresh: true });
     if (action === 'restart') return api.triggerRestart();
+    if (action === 'cooldown-warm-pool') return api.cooldownWarmPool();
 
     if (action === 'toggle-settings') {
       return guardUnsavedChanges(() => {
@@ -313,6 +314,14 @@ export function bindDashboardEvents({
     }
     if (el.dataset.action === 'toggle-fallback') {
       api.saveFallbackConfig({ enabled: Boolean(el.checked) });
+      return;
+    }
+    if (el.dataset.action === 'toggle-warm-pool') {
+      api.saveWarmPoolConfig({ enabled: Boolean(el.checked) });
+      return;
+    }
+    if (el.dataset.field === 'warmPoolTtl') {
+      api.saveWarmPoolConfig({ ttlMs: Number(el.value) || 300_000 });
       return;
     }
     if (el.dataset.action === 'toggle-accept-requests') {

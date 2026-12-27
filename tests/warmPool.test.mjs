@@ -1,0 +1,711 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+
+import { createWarmPool } from '../src/warmPool.mjs';
+import { createGatewayHandler } from '../src/server.mjs';
+import { normalizeGatewayConfig, parseMessages } from '../src/gatewayPure.mjs';
+import { invokeHandler } from './helpers.mjs';
+
+async function createMockBin(tmpDir, name, jsBody) {
+  const scriptPath = path.join(tmpDir, `${name}.mjs`);
+  await fs.writeFile(scriptPath, jsBody, 'utf8');
+  return scriptPath;
+}
+
+function makeNodeSpawn(scriptMap) {
+  return (bin, args, opts) => {
+    const script = scriptMap[bin] || bin;
+    return spawn(process.execPath, [script, ...args], opts);
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 1. Config normalization & disabled warmPool
+// ---------------------------------------------------------------------------
+test('[WP-01] warmPool config normalizes TTL bounds and disabled pool bypasses warm drivers completely', async () => {
+  const def = normalizeGatewayConfig({});
+  assert.deepEqual(def.warmPool, { enabled: false, ttlMs: 300_000 });
+
+  const clampedLow = normalizeGatewayConfig({ warmPool: { enabled: true, ttlMs: 500 } });
+  assert.equal(clampedLow.warmPool.enabled, true);
+  assert.equal(clampedLow.warmPool.ttlMs, 30_000);
+
+  const clampedHigh = normalizeGatewayConfig({ warmPool: { enabled: true, ttlMs: 99_999_999 } });
+  assert.equal(clampedHigh.warmPool.ttlMs, 3_600_000);
+
+  let coldCalls = 0;
+  let spawnCalls = 0;
+  const pool = createWarmPool({
+    spawnFn: () => {
+      spawnCalls += 1;
+      throw new Error('spawnFn should not be called when disabled');
+    },
+    runColdFn: async () => {
+      coldCalls += 1;
+      return { content: 'cold-ok', usage: null, model: 'test', telemetry: null };
+    },
+  });
+
+  const res = await pool.run(
+    { provider: 'opencode', parsed: parseMessages({ messages: [{ role: 'user', content: 'hi' }] }) },
+    { enabled: false, ttlMs: 300_000 },
+  );
+  assert.equal(res.content, 'cold-ok');
+  assert.equal(coldCalls, 1);
+  assert.equal(spawnCalls, 0);
+  assert.equal(pool.status().active.length, 0);
+
+  // Unsupported provider (e.g. kiro) also bypasses warm drivers even when enabled.
+  const resKiro = await pool.run(
+    { provider: 'kiro', parsed: parseMessages({ messages: [{ role: 'user', content: 'hi' }] }) },
+    { enabled: true, ttlMs: 300_000 },
+  );
+  assert.equal(resKiro.content, 'cold-ok');
+  assert.equal(coldCalls, 2);
+  assert.equal(spawnCalls, 0);
+  await pool.shutdown();
+});
+
+// ---------------------------------------------------------------------------
+// 2. OpenCode daemon (`opencode serve` + direct HTTP API) + streaming + concurrency + abort
+// ---------------------------------------------------------------------------
+test('[WP-02] opencode warm daemon serves sequential & concurrent HTTP requests and reuses single serve', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'wp-oc-'));
+  try {
+    const mockScript = await createMockBin(
+      tmpDir,
+      'mock-opencode',
+      `
+import fs from 'node:fs';
+import path from 'node:path';
+const stateDir = ${JSON.stringify(tmpDir)};
+const args = process.argv.slice(2);
+if (args[0] === 'serve') {
+  const portIdx = args.indexOf('--port');
+  const port = Number(args[portIdx + 1]);
+  fs.writeFileSync(path.join(stateDir, 'serve-' + port + '.json'), JSON.stringify({ pid: process.pid, port }), 'utf8');
+  process.stdout.write('opencode server listening on http://127.0.0.1:' + port + '\\n');
+  const timer = setInterval(() => {}, 1000);
+  process.on('SIGTERM', () => { clearInterval(timer); process.exit(0); });
+}
+`,
+    );
+
+    let sesSeq = 0;
+    let deletedSessions = 0;
+    let abortedSessions = 0;
+    const mockFetch = async (url, opts = {}) => {
+      const u = new URL(url);
+      const stateFile = path.join(tmpDir, `serve-${u.port}.json`);
+      const data = JSON.parse(await fs.readFile(stateFile, 'utf8'));
+      process.kill(data.pid, 0); // Verify daemon is alive.
+
+      if (u.pathname === '/session' && opts.method === 'POST') {
+        sesSeq += 1;
+        return { ok: true, status: 200, json: async () => ({ id: `ses_${sesSeq}` }) };
+      }
+      if (u.pathname.endsWith('/abort') && opts.method === 'POST') {
+        abortedSessions += 1;
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      if (opts.method === 'DELETE') {
+        deletedSessions += 1;
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      if (u.pathname.endsWith('/message') && opts.method === 'POST') {
+        const body = JSON.parse(opts.body || '{}');
+        const prompt = body.parts?.[0]?.text || '';
+        if (prompt === '__HANG__') {
+          await new Promise((_, reject) => {
+            opts.signal?.addEventListener('abort', () => reject(new Error('Aborted')), { once: true });
+          });
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            info: { providerID: 'opencode', modelID: 'test', tokens: { input: 5, output: 3, total: 8 } },
+            parts: [{ type: 'text', text: `warm(${data.pid}): ${prompt}` }],
+          }),
+        };
+      }
+      return { ok: false, status: 404, text: async () => 'not found' };
+    };
+
+    const pool = createWarmPool({
+      spawnFn: makeNodeSpawn({ 'mock-opencode': mockScript }),
+      fetchFn: mockFetch,
+      runColdFn: async () => {
+        throw new Error('cold fallback should not be needed');
+      },
+      serveReadyTimeoutMs: 5000,
+    });
+
+    try {
+      const deltas1 = [];
+      const r1 = await pool.run(
+        {
+          provider: 'opencode',
+          binPath: 'mock-opencode',
+          parsed: parseMessages({ messages: [{ role: 'user', content: 'first' }], stream: true }),
+          model: 'opencode/test',
+          toolMode: 'pure',
+          allowUserConfigs: false,
+          streaming: true,
+          extendedPath: process.env.PATH,
+          timeoutMs: 5000,
+          onDelta: (d) => deltas1.push(d),
+        },
+        { enabled: true, ttlMs: 60_000 },
+      );
+
+      assert.match(r1.content, /^warm\(\d+\): first$/);
+      assert.equal(deltas1.join(''), r1.content);
+      assert.equal(r1.usage.total_tokens, 8);
+      assert.equal(pool.status().stats.spawned, 1);
+      assert.equal(pool.status().stats.misses, 1);
+      assert.equal(pool.status().stats.hits, 0);
+
+      // Two concurrent requests must reuse the exact same daemon PID (hits += 2, spawned stays 1).
+      const [r2, r3] = await Promise.all([
+        pool.run(
+          {
+            provider: 'opencode',
+            binPath: 'mock-opencode',
+            parsed: parseMessages({ messages: [{ role: 'user', content: 'second' }] }),
+            model: 'opencode/test',
+            toolMode: 'pure',
+            allowUserConfigs: false,
+            streaming: false,
+            extendedPath: process.env.PATH,
+            timeoutMs: 5000,
+          },
+          { enabled: true, ttlMs: 60_000 },
+        ),
+        pool.run(
+          {
+            provider: 'opencode',
+            binPath: 'mock-opencode',
+            parsed: parseMessages({ messages: [{ role: 'user', content: 'third' }] }),
+            model: 'opencode/test',
+            toolMode: 'pure',
+            allowUserConfigs: false,
+            streaming: false,
+            extendedPath: process.env.PATH,
+            timeoutMs: 5000,
+          },
+          { enabled: true, ttlMs: 60_000 },
+        ),
+      ]);
+
+      const pid1 = r1.content.match(/warm\((\d+)\)/)[1];
+      assert.equal(r2.content, `warm(${pid1}): second`);
+      assert.equal(r3.content, `warm(${pid1}): third`);
+      assert.equal(pool.status().stats.spawned, 1);
+      assert.equal(pool.status().stats.hits, 2);
+
+      // Switching toolMode (`pure` -> `safe-web`) MUST evict old daemon and spawn a fresh isolated one.
+      const r4 = await pool.run(
+        {
+          provider: 'opencode',
+          binPath: 'mock-opencode',
+          parsed: parseMessages({ messages: [{ role: 'user', content: 'web' }] }),
+          model: 'opencode/test',
+          toolMode: 'safe-web',
+          allowUserConfigs: false,
+          streaming: false,
+          extendedPath: process.env.PATH,
+          timeoutMs: 5000,
+        },
+        { enabled: true, ttlMs: 60_000 },
+      );
+      const pid4 = r4.content.match(/warm\((\d+)\)/)[1];
+      assert.notEqual(pid4, pid1);
+      assert.equal(pool.status().stats.spawned, 2);
+      assert.equal(pool.status().stats.evicted, 1);
+
+      // Client abort on a hanging request must reject cleanly WITHOUT killing the warm daemon.
+      const ac = new AbortController();
+      setTimeout(() => ac.abort(), 60);
+      await assert.rejects(
+        () =>
+          pool.run(
+            {
+              provider: 'opencode',
+              binPath: 'mock-opencode',
+              parsed: parseMessages({ messages: [{ role: 'user', content: '__HANG__' }] }),
+              model: 'opencode/test',
+              toolMode: 'safe-web',
+              allowUserConfigs: false,
+              streaming: false,
+              extendedPath: process.env.PATH,
+              timeoutMs: 5000,
+              signal: ac.signal,
+            },
+            { enabled: true, ttlMs: 60_000 },
+          ),
+        /Client disconnected/,
+      );
+      assert.equal(pool.status().active.length, 1);
+      assert.equal(pool.status().stats.fallbacks, 0);
+      assert.ok(abortedSessions >= 1);
+      assert.ok(deletedSessions >= 4);
+    } finally {
+      await pool.shutdown();
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 3. Claude Code Pre-warmed Standby (strict 1 process = 1 request isolation + background respawn)
+// ---------------------------------------------------------------------------
+test('[WP-03] claudecode pre-warmed standby serves 2nd request from warm process with zero context leak', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'wp-cc-'));
+  try {
+    const mockScript = await createMockBin(
+      tmpDir,
+      'mock-claude',
+      `
+let input = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (c) => (input += c));
+process.stdin.on('end', () => {
+  const parsed = JSON.parse(input.trim());
+  const text = parsed?.message?.content?.find((p) => p.type === 'text')?.text || '';
+  process.stdout.write(JSON.stringify({
+    type: 'assistant',
+    message: { model: 'claude-sonnet', content: [{ type: 'text', text: 'cc(' + process.pid + '): ' + text }] },
+  }) + '\\n');
+  process.stdout.write(JSON.stringify({
+    type: 'result',
+    result: 'cc(' + process.pid + '): ' + text,
+    usage: { input_tokens: 10, output_tokens: 4 },
+  }) + '\\n');
+  process.exit(0);
+});
+`,
+    );
+
+    let coldRuns = 0;
+    const pool = createWarmPool({
+      spawnFn: makeNodeSpawn({ 'mock-claude': mockScript }),
+      runColdFn: async (params) => {
+        coldRuns += 1;
+        return { content: `cold: ${params.parsed.conversationPrompt}`, usage: null, model: 'claude-sonnet', telemetry: null };
+      },
+    });
+
+    try {
+      // Request 1: cold miss -> runs cold path AND spawns background standby.
+      const r1 = await pool.run(
+        {
+          provider: 'claudecode',
+          binPath: 'mock-claude',
+          parsed: parseMessages({ messages: [{ role: 'user', content: 'alpha' }] }),
+          model: 'sonnet',
+          toolMode: 'pure',
+          extendedPath: process.env.PATH,
+          timeoutMs: 5000,
+        },
+        { enabled: true, ttlMs: 60_000 },
+      );
+      assert.equal(r1.content, 'cold: alpha');
+      assert.equal(coldRuns, 1);
+
+      // Give background standby a moment to spawn.
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(pool.status().active.length, 1);
+      assert.equal(pool.status().active[0].mode, 'standby');
+
+      // Request 2: claims standby -> warm hit + streaming delta + background respawn.
+      const deltas = [];
+      const r2 = await pool.run(
+        {
+          provider: 'claudecode',
+          binPath: 'mock-claude',
+          parsed: parseMessages({ messages: [{ role: 'user', content: 'beta' }], stream: true }),
+          model: 'sonnet',
+          toolMode: 'pure',
+          extendedPath: process.env.PATH,
+          timeoutMs: 5000,
+          onDelta: (d) => deltas.push(d),
+        },
+        { enabled: true, ttlMs: 60_000 },
+      );
+      assert.match(r2.content, /^cc\(\d+\): beta$/);
+      assert.equal(deltas.join(''), r2.content);
+      assert.equal(pool.status().stats.hits, 1);
+      assert.equal(coldRuns, 1);
+
+      await new Promise((r) => setTimeout(r, 80));
+
+      // Request 3: claims fresh standby with a DIFFERENT PID (proving 1 process = 1 request isolation).
+      const r3 = await pool.run(
+        {
+          provider: 'claudecode',
+          binPath: 'mock-claude',
+          parsed: parseMessages({ messages: [{ role: 'user', content: 'gamma' }] }),
+          model: 'sonnet',
+          toolMode: 'pure',
+          extendedPath: process.env.PATH,
+          timeoutMs: 5000,
+        },
+        { enabled: true, ttlMs: 60_000 },
+      );
+      const pid2 = r2.content.match(/cc\((\d+)\)/)[1];
+      const pid3 = r3.content.match(/cc\((\d+)\)/)[1];
+      assert.notEqual(pid3, pid2);
+      assert.equal(pool.status().stats.hits, 2);
+    } finally {
+      await pool.shutdown();
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 4. Codex persistent `codex app-server` (JSON-RPC 2.0 over stdio)
+// ---------------------------------------------------------------------------
+test('[WP-04] codex app-server reuses persistent JSON-RPC process with isolated thread/start per request and streaming', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'wp-cdx-'));
+  try {
+    const mockScript = await createMockBin(
+      tmpDir,
+      'mock-codex',
+      `
+let buf = '';
+let threadSeq = 0;
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buf += chunk;
+  let nl;
+  while ((nl = buf.indexOf('\\n')) >= 0) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.method === 'initialize') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'mock-codex' } }) + '\\n');
+    } else if (msg.method === 'thread/start') {
+      threadSeq += 1;
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'thr-' + threadSeq } } }) + '\\n');
+    } else if (msg.method === 'turn/start') {
+      const tid = msg.params.threadId;
+      const text = msg.params.input?.[0]?.text || '';
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 'turn-' + tid } } }) + '\\n');
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { threadId: tid, delta: 'cdx(' + process.pid + ',' + tid + '): ' } }) + '\\n');
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { threadId: tid, delta: text } }) + '\\n');
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: tid, turn: { id: 'turn-' + tid, status: 'completed', model: 'gpt-6-luna', usage: { input_tokens: 7, output_tokens: 5 } } } }) + '\\n');
+    }
+  }
+});
+`,
+    );
+
+    const pool = createWarmPool({
+      spawnFn: makeNodeSpawn({ 'mock-codex': mockScript }),
+      runColdFn: async () => {
+        throw new Error('cold fallback should not be needed');
+      },
+      codexInitTimeoutMs: 5000,
+    });
+
+    try {
+      const deltas1 = [];
+      const r1 = await pool.run(
+        {
+          provider: 'codex',
+          binPath: 'mock-codex',
+          parsed: parseMessages({ messages: [{ role: 'user', content: 'one' }], stream: true }),
+          model: 'gpt-6-luna',
+          toolMode: 'pure',
+          extendedPath: process.env.PATH,
+          timeoutMs: 5000,
+          onDelta: (d) => deltas1.push(d),
+        },
+        { enabled: true, ttlMs: 60_000 },
+      );
+
+      assert.match(r1.content, /^cdx\(\d+,thr-1\): one$/);
+      assert.equal(deltas1.join(''), r1.content);
+      assert.equal(r1.usage.total_tokens, 12);
+
+      const r2 = await pool.run(
+        {
+          provider: 'codex',
+          binPath: 'mock-codex',
+          parsed: parseMessages({ messages: [{ role: 'user', content: 'two' }] }),
+          model: 'gpt-6-luna',
+          toolMode: 'pure',
+          extendedPath: process.env.PATH,
+          timeoutMs: 5000,
+        },
+        { enabled: true, ttlMs: 60_000 },
+      );
+
+      const pid1 = r1.content.match(/cdx\((\d+),/)[1];
+      assert.equal(r2.content, `cdx(${pid1},thr-2): two`);
+      assert.equal(pool.status().stats.spawned, 1);
+      assert.equal(pool.status().stats.hits, 1);
+    } finally {
+      await pool.shutdown();
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 5. Antigravity Pre-warmed Standby + image bypass
+// ---------------------------------------------------------------------------
+test('[WP-05] antigravity pre-warmed standby handles stream-json text and bypasses warm path for images', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'wp-agy-'));
+  try {
+    const mockScript = await createMockBin(
+      tmpDir,
+      'mock-agy',
+      `
+let input = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (c) => (input += c));
+process.stdin.on('end', () => {
+  const parsed = JSON.parse(input.trim());
+  const text = parsed?.message?.content?.[0]?.text || '';
+  process.stdout.write(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'agy-warm: ' + text }] } }) + '\\n');
+  process.stdout.write(JSON.stringify({ type: 'result', result: 'agy-warm: ' + text }) + '\\n');
+  process.exit(0);
+});
+`,
+    );
+
+    let coldRuns = 0;
+    const pool = createWarmPool({
+      spawnFn: makeNodeSpawn({ 'mock-agy': mockScript }),
+      runColdFn: async (params) => {
+        coldRuns += 1;
+        return { content: `agy-cold: ${params.parsed.combinedPrompt}`, usage: null, model: 'gemini', telemetry: null };
+      },
+    });
+
+    try {
+      const r1 = await pool.run(
+        {
+          provider: 'antigravity',
+          binPath: 'mock-agy',
+          parsed: parseMessages({ messages: [{ role: 'user', content: 'hello' }] }),
+          model: 'gemini-4-hydrogen-medium',
+          extendedPath: process.env.PATH,
+          timeoutMs: 5000,
+        },
+        { enabled: true, ttlMs: 60_000 },
+      );
+      assert.equal(r1.content, 'agy-cold: hello');
+      await new Promise((r) => setTimeout(r, 80));
+
+      const r2 = await pool.run(
+        {
+          provider: 'antigravity',
+          binPath: 'mock-agy',
+          parsed: parseMessages({ messages: [{ role: 'user', content: 'world' }] }),
+          model: 'gemini-4-hydrogen-medium',
+          extendedPath: process.env.PATH,
+          timeoutMs: 5000,
+        },
+        { enabled: true, ttlMs: 60_000 },
+      );
+      assert.equal(r2.content, 'agy-warm: world');
+      assert.equal(pool.status().stats.hits, 1);
+
+      // Image request bypasses standby and goes straight to cold path.
+      const rImg = await pool.run(
+        {
+          provider: 'antigravity',
+          binPath: 'mock-agy',
+          parsed: parseMessages({
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: 'describe' },
+                  { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } },
+                ],
+              },
+            ],
+          }),
+          model: 'gemini-4-hydrogen-medium',
+          extendedPath: process.env.PATH,
+          timeoutMs: 5000,
+        },
+        { enabled: true, ttlMs: 60_000 },
+      );
+      assert.equal(rImg.content, 'agy-cold: describe');
+      assert.equal(coldRuns, 2);
+    } finally {
+      await pool.shutdown();
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 6. Fail-safe fallback on warm crash & Idle TTL auto-eviction
+// ---------------------------------------------------------------------------
+test('[WP-06] warm worker crash transparently falls back to cold spawn and idle TTL evicts workers automatically', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'wp-fb-'));
+  try {
+    const crashScript = await createMockBin(tmpDir, 'mock-crash', 'process.exit(1);\n');
+    let coldCalls = 0;
+
+    const crashPool = createWarmPool({
+      spawnFn: makeNodeSpawn({ 'mock-crash': crashScript }),
+      runColdFn: async () => {
+        coldCalls += 1;
+        return { content: 'recovered-via-cold', usage: null, model: 'test', telemetry: null };
+      },
+      serveReadyTimeoutMs: 1000,
+    });
+
+    const recovered = await crashPool.run(
+      {
+        provider: 'opencode',
+        binPath: 'mock-crash',
+        parsed: parseMessages({ messages: [{ role: 'user', content: 'test' }] }),
+        extendedPath: process.env.PATH,
+        timeoutMs: 3000,
+      },
+      { enabled: true, ttlMs: 60_000 },
+    );
+    assert.equal(recovered.content, 'recovered-via-cold');
+    assert.equal(coldCalls, 1);
+    assert.equal(crashPool.status().stats.fallbacks, 1);
+    assert.equal(crashPool.status().active.length, 0);
+    await crashPool.shutdown();
+
+    // Idle TTL eviction test with short TTL (120ms).
+    const idleScript = await createMockBin(
+      tmpDir,
+      'mock-idle',
+      'setInterval(() => {}, 1000); process.on("SIGTERM", () => process.exit(0));\n',
+    );
+    const ttlPool = createWarmPool({
+      spawnFn: makeNodeSpawn({ 'mock-idle': idleScript }),
+      runColdFn: async () => ({ content: 'cold', usage: null, model: 'sonnet', telemetry: null }),
+    });
+
+    await ttlPool.run(
+      {
+        provider: 'claudecode',
+        binPath: 'mock-idle',
+        parsed: parseMessages({ messages: [{ role: 'user', content: 'ping' }] }),
+        model: 'sonnet',
+        extendedPath: process.env.PATH,
+        timeoutMs: 3000,
+      },
+      { enabled: true, ttlMs: 120 },
+    );
+
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(ttlPool.status().active.length, 1);
+
+    await new Promise((r) => setTimeout(r, 180));
+    assert.equal(ttlPool.status().active.length, 0);
+    assert.ok(ttlPool.status().stats.evicted >= 1);
+    await ttlPool.shutdown();
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 7. HTTP server integration: /health, /v1/config warmPool, /v1/admin/warm-pool/cooldown
+// ---------------------------------------------------------------------------
+test('[WP-07] HTTP server exposes warmPool status in /health, persists config, and cools down on admin endpoint', async () => {
+  let cooldownCalls = 0;
+  let warmRunCalls = 0;
+
+  const fakeWarmPool = {
+    isSupported: (p) => p === 'opencode',
+    async run(params) {
+      warmRunCalls += 1;
+      return { content: `warm-http:${params.parsed.combinedPrompt}`, usage: null, model: 'opencode/test', telemetry: null };
+    },
+    status() {
+      return {
+        supportedProviders: ['opencode', 'codex', 'claudecode', 'antigravity'],
+        active: warmRunCalls > 0 && cooldownCalls === 0 ? [{ provider: 'opencode', mode: 'daemon', ready: true, idleMs: 10, ttlMs: 300_000, uses: warmRunCalls }] : [],
+        stats: { hits: Math.max(0, warmRunCalls - 1), misses: warmRunCalls > 0 ? 1 : 0, fallbacks: 0, spawned: warmRunCalls > 0 ? 1 : 0, evicted: cooldownCalls },
+      };
+    },
+    async cooldown() {
+      cooldownCalls += 1;
+    },
+    async shutdown() {
+      cooldownCalls += 1;
+    },
+  };
+
+  const handler = createGatewayHandler({
+    configPath: null,
+    statsLogPath: '',
+    warmPool: fakeWarmPool,
+    detectFn: () => ({
+      map: { opencode: true },
+      details: { opencode: { id: 'opencode', bin: 'opencode', installed: true, binPath: '/usr/bin/opencode', supportsStreaming: true } },
+      checkedAt: new Date().toISOString(),
+    }),
+    runCliFn: async (params) => ({
+      content: `cold-http:${params.parsed.combinedPrompt}`,
+      usage: null,
+      model: 'opencode/test',
+      telemetry: null,
+    }),
+  });
+
+  // Initially disabled -> /health reports warmPool.enabled=false and chat goes cold.
+  const h1 = await invokeHandler(handler, { method: 'GET', url: '/health' });
+  assert.equal(h1.status, 200);
+  assert.equal(h1.json().warmPool.enabled, false);
+
+  const c1 = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/chat/completions',
+    body: { model: 'opencode/test', messages: [{ role: 'user', content: 'hi' }] },
+  });
+  assert.equal(c1.status, 200);
+  assert.equal(c1.json().choices[0].message.content, 'cold-http:hi');
+  assert.equal(warmRunCalls, 0);
+
+  // Enable warmPool via POST /v1/config -> chat routes through warmPool.
+  const cfgRes = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/config',
+    body: { warmPool: { enabled: true, ttlMs: 900_000 } },
+  });
+  assert.equal(cfgRes.status, 200);
+  assert.equal(cfgRes.json().config.warmPool.enabled, true);
+  assert.equal(cfgRes.json().config.warmPool.ttlMs, 900_000);
+
+  const c2 = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/chat/completions',
+    body: { model: 'opencode/test', messages: [{ role: 'user', content: 'fast' }] },
+  });
+  assert.equal(c2.status, 200);
+  assert.equal(c2.json().choices[0].message.content, 'warm-http:fast');
+  assert.equal(warmRunCalls, 1);
+
+  // Cooldown endpoint clears active workers.
+  const cdRes = await invokeHandler(handler, { method: 'POST', url: '/v1/admin/warm-pool/cooldown', body: {} });
+  assert.equal(cdRes.status, 200);
+  assert.equal(cdRes.json().ok, true);
+  assert.equal(cdRes.json().warmPool.active.length, 0);
+  assert.ok(cooldownCalls >= 1);
+});

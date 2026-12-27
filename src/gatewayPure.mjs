@@ -2,8 +2,10 @@
 // Re-exports all symbols from the focused pure modules for backwards compatibility.
 
 export {
+  DEFAULT_WARM_POOL_TTL_MS,
   PROVIDER_PREFIX_ALIASES,
   REASONING_LEVELS,
+  WARM_POOL_SUPPORTED_PROVIDERS,
   applyProviderConfigToRoute,
   applyProviderSystemPrompt,
   buildExecutionPlan,
@@ -15,6 +17,7 @@ export {
   normalizeGatewayConfig,
   normalizeReasoningEffort,
   normalizeToolMode,
+  normalizeWarmPoolConfig,
   parseProviderFromChatPath,
   parseProviderFromModelsPath,
   resolveRoute,

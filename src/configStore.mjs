@@ -30,6 +30,10 @@ export function createConfigStore(configPath) {
           patch?.fallback && typeof patch.fallback === 'object'
             ? { ...config.fallback, ...patch.fallback }
             : config.fallback,
+        warmPool:
+          patch?.warmPool && typeof patch.warmPool === 'object'
+            ? { ...config.warmPool, ...patch.warmPool }
+            : config.warmPool,
         apiKey: patch?.apiKey !== undefined ? patch.apiKey : config.apiKey,
       };
       if (patch?.providers && typeof patch.providers === 'object') {

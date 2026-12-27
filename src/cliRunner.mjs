@@ -79,7 +79,7 @@ export function buildExtendedPath(
   return [...new Set([...current, ...extra])].join(path.posix.delimiter);
 }
 
-function buildProcessEnv(extendedPath, extraEnv = null, { platform = process.platform, baseEnv = process.env } = {}) {
+export function buildProcessEnv(extendedPath, extraEnv = null, { platform = process.platform, baseEnv = process.env } = {}) {
   const env = { ...baseEnv, ...(extraEnv || {}) };
   if (platform === 'win32') {
     for (const key of Object.keys(env)) {
@@ -92,7 +92,7 @@ function buildProcessEnv(extendedPath, extraEnv = null, { platform = process.pla
   return env;
 }
 
-function killChildProcess(child) {
+export function killChildProcess(child) {
   if (!child) return;
   try {
     if (process.platform === 'win32' && child.pid) {
@@ -240,7 +240,7 @@ export function fetchLiveMistralModels({ vibeHome = process.env.VIBE_HOME } = {}
   }
 }
 
-function readOpenCodeGlobalMcpNames() {
+export function readOpenCodeGlobalMcpNames() {
   const dir = path.join(os.homedir(), '.config', 'opencode');
   for (const name of ['opencode.jsonc', 'opencode.json']) {
     const file = path.join(dir, name);
@@ -271,7 +271,7 @@ function trimCliErrorText(text) {
   return `…${clean.slice(-(MAX_CLI_ERROR_CHARS - 1))}`;
 }
 
-function formatCliFailureDetail(stdout, stderr) {
+export function formatCliFailureDetail(stdout, stderr) {
   const out = String(stdout || '').trim();
   const err = String(stderr || '').trim();
 

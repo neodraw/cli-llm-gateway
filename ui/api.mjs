@@ -16,9 +16,12 @@ export function createGatewayApi({ state, render, showToast, saveUiState, saveSt
       const res = await fetch('/health', { cache: 'no-store' });
       if (!res.ok) throw new Error('unhealthy');
       const json = await res.json();
-      const changed = !state.online || state.paused !== Boolean(json.paused);
+      const prevWarmCount = state.warmPool?.active?.length || 0;
+      const nextWarmCount = json.warmPool?.active?.length || 0;
+      const changed = !state.online || state.paused !== Boolean(json.paused) || prevWarmCount !== nextWarmCount;
       state.online = true;
       state.paused = Boolean(json.paused);
+      state.warmPool = json.warmPool || null;
       if (changed) render();
     } catch {
       if (state.online) {
@@ -38,6 +41,7 @@ export function createGatewayApi({ state, render, showToast, saveUiState, saveSt
       const healthRes = await healthRaw.json();
       state.online = Boolean(healthRes?.ok);
       state.paused = Boolean(healthRes?.paused);
+      state.warmPool = healthRes?.warmPool || null;
 
       const cfgRaw = await apiFetch('/v1/config');
       if (cfgRaw.status === 401) {
@@ -266,6 +270,50 @@ export function createGatewayApi({ state, render, showToast, saveUiState, saveSt
     }
   }
 
+  async function saveWarmPoolConfig(patch) {
+    const prev = state.config?.warmPool || { enabled: false, ttlMs: 300_000 };
+    const nextWarm = {
+      enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : Boolean(prev.enabled),
+      ttlMs: Number(patch.ttlMs) > 0 ? Number(patch.ttlMs) : prev.ttlMs || 300_000,
+    };
+    state.config = { ...state.config, warmPool: nextWarm };
+    render();
+    try {
+      const res = await apiFetch('/v1/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ warmPool: nextWarm }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error('save_failed');
+      if (json.config) state.config = json.config;
+      await pollHealth();
+      render();
+      showToast(t(state.lang, 'savedToast'));
+    } catch {
+      state.config = { ...state.config, warmPool: prev };
+      render();
+      showToast(t(state.lang, 'errorSave'), true);
+    }
+  }
+
+  async function cooldownWarmPool() {
+    try {
+      const res = await apiFetch('/v1/admin/warm-pool/cooldown', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error('cooldown_failed');
+      state.warmPool = json.warmPool || null;
+      render();
+      showToast(t(state.lang, 'savedToast'));
+    } catch {
+      showToast(t(state.lang, 'errorSave'), true);
+    }
+  }
+
   return {
     apiFetch,
     pollHealth,
@@ -279,5 +327,7 @@ export function createGatewayApi({ state, render, showToast, saveUiState, saveSt
     toggleAutostart,
     setLang,
     saveFallbackConfig,
+    saveWarmPoolConfig,
+    cooldownWarmPool,
   };
 }

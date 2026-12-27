@@ -34,6 +34,7 @@ import {
 } from './cliRunner.mjs';
 import { createConfigStore } from './configStore.mjs';
 import { createStatsStore } from './statsStore.mjs';
+import { createWarmPool } from './warmPool.mjs';
 import { getAutostartStatus, installAutostart, uninstallAutostart } from './autostart.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -188,9 +189,14 @@ export function createGatewayHandler({
   modelsCachePath = configPath === null ? null : DEFAULT_MODELS_CACHE_PATH,
   autostartApi = { getAutostartStatus, installAutostart, uninstallAutostart },
   apiKey: envApiKeyOption = process.env.GATEWAY_API_KEY || '',
+  warmPool: warmPoolOption = null,
   onRestart = null,
 } = {}) {
   const envApiKey = String(envApiKeyOption || '').trim();
+  const envWarmEnabled =
+    process.env.WARM_POOL_ENABLED === '1' || String(process.env.WARM_POOL_ENABLED || '').toLowerCase() === 'true';
+  const envWarmTtlMs = Number(process.env.WARM_POOL_TTL_MS || 0);
+  const warmPool = warmPoolOption || createWarmPool({ runColdFn: runCliFn });
   const extendedPath = buildExtendedPath();
   let cachedDetection = null;
   let cacheExpiresAt = 0;
@@ -213,6 +219,14 @@ export function createGatewayHandler({
 
   const stats = createStatsStore(statsLogPath);
   const configStore = createConfigStore(configPath);
+
+  function getEffectiveWarmPoolConfig() {
+    const cfgWarm = configStore.get().warmPool || { enabled: false, ttlMs: 300_000 };
+    return {
+      enabled: Boolean(cfgWarm.enabled || envWarmEnabled),
+      ttlMs: envWarmTtlMs > 0 ? envWarmTtlMs : cfgWarm.ttlMs,
+    };
+  }
 
   function getDetection(forceRefresh = false) {
     const now = Date.now();
@@ -323,6 +337,7 @@ export function createGatewayHandler({
     if (req.method === 'GET' && (pathname === '/health' || pathname === '/api/cli-vlm/status')) {
       const det = getDetection(refresh);
       const eff = getEffectiveAvailableMap(det.map, configStore.get().providers);
+      const effWarm = getEffectiveWarmPoolConfig();
       return sendJson(res, 200, {
         ok: true,
         service: 'cli-llm-gateway',
@@ -331,6 +346,11 @@ export function createGatewayHandler({
         providers: eff,
         available: PROVIDER_IDS.filter((id) => eff[id]),
         autoPriority: AUTO_PROVIDER_PRIORITY.filter((id) => eff[id]),
+        warmPool: {
+          enabled: effWarm.enabled,
+          ttlMs: effWarm.ttlMs,
+          ...warmPool.status(),
+        },
         checkedAt: det.checkedAt,
       });
     }
@@ -381,7 +401,23 @@ export function createGatewayHandler({
       }
     }
 
+    if (pathname === '/v1/admin/warm-pool/cooldown' && req.method === 'POST') {
+      try {
+        const body = await readJson(req);
+        const target = typeof body.provider === 'string' && body.provider.trim() ? body.provider.trim() : null;
+        await warmPool.cooldown(target);
+        const effWarm = getEffectiveWarmPoolConfig();
+        return sendJson(res, 200, {
+          ok: true,
+          warmPool: { enabled: effWarm.enabled, ttlMs: effWarm.ttlMs, ...warmPool.status() },
+        });
+      } catch (err) {
+        return sendJson(res, 400, { error: { message: err.message } });
+      }
+    }
+
     if (pathname === '/v1/admin/restart' && req.method === 'POST') {
+      await warmPool.shutdown();
       sendJson(res, 200, { ok: true, restarting: true });
       if (typeof onRestart === 'function') {
         setTimeout(() => onRestart(), 120);
@@ -416,6 +452,13 @@ export function createGatewayHandler({
         try {
           const patch = await readJson(req);
           const next = await configStore.update(patch);
+          if (patch?.warmPool && !next.warmPool?.enabled && !envWarmEnabled) {
+            await warmPool.cooldown();
+          } else if (patch?.providers && typeof patch.providers === 'object') {
+            for (const provId of Object.keys(patch.providers)) {
+              await warmPool.cooldown(provId);
+            }
+          }
           return sendJson(res, 200, { ok: true, config: next, apiKeyFromEnv: Boolean(envApiKey) });
         } catch (err) {
           return sendJson(res, 400, { error: { message: err.message } });
@@ -498,6 +541,8 @@ export function createGatewayHandler({
       det,
       currentCfg: configStore.get(),
       runCliFn,
+      warmPool,
+      warmPoolCfg: getEffectiveWarmPoolConfig(),
       extendedPath,
       timeoutMs,
       stats,
@@ -507,7 +552,13 @@ export function createGatewayHandler({
 }
 
 export function createGatewayServer(options = {}) {
-  return http.createServer(createGatewayHandler(options));
+  const warmPool = options.warmPool || createWarmPool({ runColdFn: options.runCliFn || runCliProcess });
+  const server = http.createServer(createGatewayHandler({ ...options, warmPool }));
+  server.warmPool = warmPool;
+  server.on('close', () => {
+    void warmPool.shutdown();
+  });
+  return server;
 }
 
 // Direct CLI entrypoint (`npx cli-llm-gateway` or `node src/server.mjs [install|uninstall|--help|--version]`).
@@ -600,6 +651,15 @@ if (isMain) {
 
   const det = detectInstalledClis();
   const found = PROVIDER_IDS.filter((id) => det.map[id]);
+
+  const handleExitSignal = () => {
+    void server.warmPool?.shutdown().finally(() => {
+      server.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 500).unref();
+    });
+  };
+  process.once('SIGINT', handleExitSignal);
+  process.once('SIGTERM', handleExitSignal);
 
   server.listen(DEFAULT_PORT, DEFAULT_HOST, () => {
     console.log(`CLI LLM Gateway listening on http://${DEFAULT_HOST}:${DEFAULT_PORT}`);
