@@ -15,6 +15,7 @@ import { AUTO_PROVIDER_PRIORITY, PROVIDER_IDS } from './presets.mjs';
 import {
   buildOpenAiModelsList,
   buildPresetsList,
+  getEffectiveAvailableMap,
   parseProviderFromChatPath,
   parseProviderFromModelsPath,
 } from './gatewayPure.mjs';
@@ -24,6 +25,7 @@ import {
   detectInstalledClis,
   fetchLiveAntigravityModels,
   fetchLiveCodexModels,
+  fetchLiveKiloModels,
   fetchLiveKiroModels,
   fetchLiveMistralModels,
   fetchLiveOpenCodeModels,
@@ -37,21 +39,28 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const UI_DIR = path.resolve(__dirname, '..', 'ui');
 
-const UI_FILES = Object.freeze({
-  '/ui': { file: 'index.html', mime: 'text/html; charset=utf-8' },
-  '/ui/': { file: 'index.html', mime: 'text/html; charset=utf-8' },
-  '/ui/styles.css': { file: 'styles.css', mime: 'text/css; charset=utf-8' },
-  '/ui/i18n.mjs': { file: 'i18n.mjs', mime: 'application/javascript; charset=utf-8' },
-  '/ui/renderProviders.mjs': { file: 'renderProviders.mjs', mime: 'application/javascript; charset=utf-8' },
-  '/ui/renderModels.mjs': { file: 'renderModels.mjs', mime: 'application/javascript; charset=utf-8' },
-  '/ui/renderTest.mjs': { file: 'renderTest.mjs', mime: 'application/javascript; charset=utf-8' },
-  '/ui/renderStats.mjs': { file: 'renderStats.mjs', mime: 'application/javascript; charset=utf-8' },
-  '/ui/renderSettings.mjs': { file: 'renderSettings.mjs', mime: 'application/javascript; charset=utf-8' },
-  '/ui/modelCatalog.mjs': { file: 'modelCatalog.mjs', mime: 'application/javascript; charset=utf-8' },
-  '/ui/api.mjs': { file: 'api.mjs', mime: 'application/javascript; charset=utf-8' },
-  '/ui/testChat.mjs': { file: 'testChat.mjs', mime: 'application/javascript; charset=utf-8' },
-  '/ui/app.mjs': { file: 'app.mjs', mime: 'application/javascript; charset=utf-8' },
+const UI_MIME_TYPES = Object.freeze({
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml; charset=utf-8',
 });
+
+function resolveUiAsset(pathname) {
+  if (pathname === '/ui' || pathname === '/ui/') {
+    return { filePath: path.join(UI_DIR, 'index.html'), mime: UI_MIME_TYPES['.html'] };
+  }
+  if (!pathname.startsWith('/ui/')) return null;
+  const rel = pathname.slice('/ui/'.length);
+  if (!rel || rel.includes('..') || rel.includes('\\') || rel.includes('\0')) return null;
+  const ext = path.extname(rel).toLowerCase();
+  const mime = UI_MIME_TYPES[ext];
+  if (!mime) return null;
+  const resolved = path.resolve(UI_DIR, rel);
+  if (!resolved.startsWith(`${UI_DIR}${path.sep}`)) return null;
+  return { filePath: resolved, mime };
+}
 
 export function resolveDefaultConfigDir({
   platform = process.platform,
@@ -167,6 +176,7 @@ export function createGatewayHandler({
   detectFn = detectInstalledClis,
   runCliFn = runCliProcess,
   liveOpenCodeModelsFn = fetchLiveOpenCodeModels,
+  liveKiloModelsFn = fetchLiveKiloModels,
   liveKiroModelsFn = fetchLiveKiroModels,
   liveCodexModelsFn = fetchLiveCodexModels,
   liveAntigravityModelsFn = fetchLiveAntigravityModels,
@@ -226,6 +236,12 @@ export function createGatewayHandler({
         extendedPath,
       });
     }
+    if ((!targetProvider || targetProvider === 'kilo') && det.map.kilo) {
+      out.kilo = liveKiloModelsFn({
+        binPath: det.details.kilo?.binPath || 'kilo',
+        extendedPath,
+      });
+    }
     if ((!targetProvider || targetProvider === 'kiro') && det.map.kiro) {
       out.kiro = liveKiroModelsFn({
         binPath: det.details.kiro?.binPath || 'kiro-cli',
@@ -269,15 +285,19 @@ export function createGatewayHandler({
       return sendJson(res, 204, {});
     }
 
-    // 1. Static dashboard UI assets (/ui)
-    if (req.method === 'GET' && UI_FILES[pathname]) {
-      const spec = UI_FILES[pathname];
+    // 1. Static dashboard UI assets (/ui/*)
+    const uiAsset = req.method === 'GET' ? resolveUiAsset(pathname) : null;
+    if (uiAsset) {
       try {
-        const content = await fs.readFile(path.join(UI_DIR, spec.file), 'utf8');
-        res.writeHead(200, { 'Content-Type': spec.mime, 'Cache-Control': 'no-cache' });
+        const content = await fs.readFile(uiAsset.filePath, 'utf8');
+        res.writeHead(200, { 'Content-Type': uiAsset.mime, 'Cache-Control': 'no-cache' });
         res.end(content);
       } catch (err) {
-        sendJson(res, 500, { error: { message: `Failed to load UI asset: ${err.message}` } });
+        if (err?.code === 'ENOENT') {
+          sendJson(res, 404, { error: { message: `UI asset not found: ${pathname}` } });
+        } else {
+          sendJson(res, 500, { error: { message: `Failed to load UI asset: ${err.message}` } });
+        }
       }
       return;
     }
@@ -294,14 +314,15 @@ export function createGatewayHandler({
     // Public health endpoint (always accessible for liveness checks & UI auth status).
     if (req.method === 'GET' && (pathname === '/health' || pathname === '/api/cli-vlm/status')) {
       const det = getDetection(refresh);
+      const eff = getEffectiveAvailableMap(det.map, configStore.get().providers);
       return sendJson(res, 200, {
         ok: true,
         service: 'cli-llm-gateway',
         paused,
         authRequired: Boolean(activeApiKey),
-        providers: det.map,
-        available: PROVIDER_IDS.filter((id) => det.map[id]),
-        autoPriority: AUTO_PROVIDER_PRIORITY.filter((id) => det.map[id]),
+        providers: eff,
+        available: PROVIDER_IDS.filter((id) => eff[id]),
+        autoPriority: AUTO_PROVIDER_PRIORITY.filter((id) => eff[id]),
         checkedAt: det.checkedAt,
       });
     }
@@ -319,13 +340,14 @@ export function createGatewayHandler({
 
     if (req.method === 'GET' && (pathname === '/' || pathname === '/v1' || pathname === '/v1/')) {
       const det = getDetection(refresh);
+      const eff = getEffectiveAvailableMap(det.map, configStore.get().providers);
       return sendJson(res, 200, {
         ok: true,
         service: 'cli-llm-gateway',
         paused,
         openaiBaseUrl: '/v1',
         dashboardUrl: '/ui',
-        available: PROVIDER_IDS.filter((id) => det.map[id]),
+        available: PROVIDER_IDS.filter((id) => eff[id]),
         endpoints: [
           'GET /ui',
           'GET /health',
@@ -396,20 +418,22 @@ export function createGatewayHandler({
     // 4. CLI discovery
     if (req.method === 'GET' && (pathname === '/v1/cli' || pathname === '/api/cli/providers')) {
       const det = getDetection(refresh);
+      const eff = getEffectiveAvailableMap(det.map, configStore.get().providers);
       return sendJson(res, 200, {
         ok: true,
         checkedAt: det.checkedAt,
-        available: PROVIDER_IDS.filter((id) => det.map[id]),
+        available: PROVIDER_IDS.filter((id) => eff[id]),
         providers: Object.values(det.details),
       });
     }
 
     if (req.method === 'GET' && (pathname === '/v1/presets' || pathname === '/api/cli/presets')) {
       const det = getDetection(refresh);
+      const eff = getEffectiveAvailableMap(det.map, configStore.get().providers);
       const onlyAvailable = urlObj.searchParams.get('available') === '1';
       return sendJson(res, 200, {
         ok: true,
-        presets: buildPresetsList({ availableProviders: det.map, onlyAvailable }),
+        presets: buildPresetsList({ availableProviders: eff, onlyAvailable }),
       });
     }
 
@@ -420,6 +444,7 @@ export function createGatewayHandler({
     const modelsMatch = parseProviderFromModelsPath(pathname);
     if (req.method === 'GET' && modelsMatch) {
       const det = getDetection(refresh);
+      const eff = getEffectiveAvailableMap(det.map, configStore.get().providers);
       const includeLive = urlObj.searchParams.get('live') === '1';
       const liveModelsByProvider = includeLive
         ? getLiveModels(det, refresh, modelsMatch.provider)
@@ -428,7 +453,7 @@ export function createGatewayHandler({
         res,
         200,
         buildOpenAiModelsList({
-          availableProviders: det.map,
+          availableProviders: eff,
           filterProvider: modelsMatch.provider,
           liveModelsByProvider,
         }),

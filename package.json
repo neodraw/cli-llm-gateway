@@ -30,8 +30,8 @@
     "start": "node src/server.mjs",
     "install:autostart": "node src/server.mjs install",
     "uninstall:autostart": "node src/server.mjs uninstall",
-    "test": "node --test cli-llm-gateway.test.mjs",
-    "prepack": "node --test cli-llm-gateway.test.mjs"
+    "test": "node --test tests/routing.test.mjs tests/providers.test.mjs tests/http.test.mjs tests/ui.test.mjs",
+    "prepack": "node --test tests/routing.test.mjs tests/providers.test.mjs tests/http.test.mjs tests/ui.test.mjs"
   },
   "keywords": [
     "openai",

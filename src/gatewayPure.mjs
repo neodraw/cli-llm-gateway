@@ -11,6 +11,7 @@ export {
   findPreset,
   formatCanonicalModelId,
   getCanonicalProviderPrefix,
+  getEffectiveAvailableMap,
   normalizeGatewayConfig,
   normalizeReasoningEffort,
   normalizeToolMode,

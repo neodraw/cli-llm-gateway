@@ -18,7 +18,7 @@ export function extractStreamDelta(provider, line) {
     return null;
   }
 
-  if (provider === 'opencode') {
+  if (provider === 'opencode' || provider === 'kilo') {
     const part = o.part || o.info || null;
     if (o.type === 'text' && typeof part?.text === 'string' && part.text) return part.text;
     if (o.type === 'text' && typeof o.text === 'string' && o.text) return o.text;

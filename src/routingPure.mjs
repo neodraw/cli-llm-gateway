@@ -32,6 +32,10 @@ export const PROVIDER_PREFIX_ALIASES = Object.freeze({
   kiro: 'kiro',
   'kiro-cli': 'kiro',
   kr: 'kiro',
+  kilo: 'kilo',
+  kilocode: 'kilo',
+  'kilo-cli': 'kilo',
+  kl: 'kilo',
 });
 
 export function getCanonicalProviderPrefix(providerId) {
@@ -308,6 +312,7 @@ export function normalizeGatewayConfig(raw = {}) {
     const toolMode = normalizeToolMode(p.toolMode);
     const allowUserConfigs = Boolean(p.allowUserConfigs);
     const streaming = p.streaming !== false;
+    const enabled = p.enabled !== false;
     if (
       defaultModel ||
       forceModel ||
@@ -315,9 +320,19 @@ export function normalizeGatewayConfig(raw = {}) {
       defaultReasoning ||
       toolMode !== 'pure' ||
       allowUserConfigs ||
-      !streaming
+      !streaming ||
+      !enabled
     ) {
-      providers[id] = { defaultModel, forceModel, systemPrompt, defaultReasoning, toolMode, allowUserConfigs, streaming };
+      providers[id] = {
+        defaultModel,
+        forceModel,
+        systemPrompt,
+        defaultReasoning,
+        toolMode,
+        allowUserConfigs,
+        streaming,
+        enabled,
+      };
     }
   }
   const rawFallback = raw?.fallback && typeof raw.fallback === 'object' ? raw.fallback : {};
@@ -332,6 +347,14 @@ export function normalizeGatewayConfig(raw = {}) {
   };
   const apiKey = String(raw?.apiKey || '').trim();
   return { lang, providers, fallback, apiKey };
+}
+
+export function getEffectiveAvailableMap(detectedMap = {}, providerConfigs = {}) {
+  const out = {};
+  for (const id of PROVIDER_IDS) {
+    out[id] = Boolean(detectedMap[id]) && providerConfigs?.[id]?.enabled !== false;
+  }
+  return out;
 }
 
 export function buildExecutionPlan({

@@ -111,6 +111,11 @@ function mapReasoningForProvider(provider, reasoningEffort) {
     if (level === 'xhigh') return 'max';
     return level;
   }
+  if (provider === 'kilo') {
+    if (level === 'off') return '';
+    if (level === 'max') return 'xhigh';
+    return level;
+  }
   // Antigravity encodes reasoning effort directly in the model ID (e.g. gemini-4-hydrogen-medium).
   return '';
 }
@@ -232,6 +237,15 @@ export function buildInvocation(
     const args = ['chat', '--no-interactive', trustTools];
     if (model) args.push('--model', model);
     if (mappedReasoning) args.push('--effort', mappedReasoning);
+    args.push(parsed.combinedPrompt);
+    return { bin, args };
+  }
+
+  if (provider === 'kilo') {
+    const args = ['run', '--auto', '--format', 'json'];
+    if (model) args.push('--model', model);
+    if (mappedReasoning) args.push('--variant', mappedReasoning);
+    for (const p of imagePaths) args.push('--file', p);
     args.push(parsed.combinedPrompt);
     return { bin, args };
   }

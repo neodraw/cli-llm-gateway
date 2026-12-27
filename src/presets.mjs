@@ -79,6 +79,19 @@ export const CLI_PROVIDERS = Object.freeze({
     modelsHint: 'qwen3-coder-next (0.05x), minimax-m2.1 (0.15x), deepseek-3.2 (0.25x), minimax-m2.5 (0.25x), claude-haiku-4.5 (0.40x), glm-5 (0.50x), claude-sonnet-4.5 (1.30x)',
     tierNote: '50 free credits/mo; lowest multipliers: qwen3-coder-next (0.05x), minimax-m2.1 (0.15x)',
   }),
+  kilo: Object.freeze({
+    id: 'kilo',
+    label: 'Kilo Code',
+    bin: 'kilo',
+    envBinOverride: 'CLI_GW_KILO_BIN',
+    supportsStreaming: true,
+    supportsImages: true,
+    supportsLiveModels: true,
+    installHint: 'npm i -g @kilocode/cli  # or brew install kilocode/tap/kilo',
+    loginHint: 'kilo auth login',
+    modelsHint: 'kilo-auto/free (live discovery via kilo models)',
+    tierNote: 'Built-in Auto Free router (kilo-auto/free: Nemotron 3.5 Super VL, Nemotron 3 Ultra, rotating free models)',
+  }),
 });
 
 export const PROVIDER_IDS = Object.freeze(Object.keys(CLI_PROVIDERS));
@@ -89,6 +102,7 @@ export const AUTO_PROVIDER_PRIORITY = Object.freeze([
   'antigravity',
   'kiro',
   'mistral',
+  'kilo',
   'claudecode',
   'codex',
 ]);
@@ -102,6 +116,14 @@ export const MODEL_PRESETS = Object.freeze([
     model: null,
     tier: 'free',
     description: 'OpenCode default model (current free tier)',
+  }),
+  Object.freeze({
+    id: 'free:kilo',
+    aliases: Object.freeze(['kilo-free', 'kilo:free', 'kilo-auto/free']),
+    provider: 'kilo',
+    model: 'kilo-auto/free',
+    tier: 'free',
+    description: 'Kilo Code — Auto Free router (kilo-auto/free)',
   }),
   Object.freeze({
     id: 'free:opencode-muse-ember',

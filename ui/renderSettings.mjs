@@ -1,11 +1,19 @@
-// Pure HTML renderer for the Settings tab (language, provider fallback, autostart, pause/resume, restart).
+// Pure HTML renderer for Settings view (opened via header settings icon).
 
 import { LANG_OPTIONS, t } from './i18n.mjs';
+import { renderInfoButton } from './components.mjs';
 
 export function renderSettingsTab({ state, esc, ico }) {
   const fb = state.config?.fallback || { enabled: false, chain: ['', '', ''] };
   const fbChain = Array.isArray(fb.chain) ? fb.chain : ['', '', ''];
-  const installedProviders = (state.providers || []).filter((p) => p.installed);
+  const installedProviders = (state.providers || []).filter(
+    (p) => p.installed && state.config?.providers?.[p.id]?.enabled !== false,
+  );
+
+  const savedApiKey = state.apiKeyFromEnv ? (state.apiKey || '') : (state.config?.apiKey || '');
+  const draftApiKey = state.apiKeyDraft !== undefined && state.apiKeyDraft !== null ? state.apiKeyDraft : savedApiKey;
+  const apiKeyDirty = !state.apiKeyFromEnv && draftApiKey.trim() !== savedApiKey.trim();
+  const apiKeyCopied = Boolean(draftApiKey.trim()) && state.copiedId === draftApiKey.trim();
 
   const fallbackSlotsHtml = fb.enabled
     ? `
@@ -45,7 +53,10 @@ export function renderSettingsTab({ state, esc, ico }) {
   const autostartHtml = state.autostart?.supported
     ? `
       <div class="settings-row">
-        <span class="field-label">${esc(t(state.lang, 'autostartLabel'))}</span>
+        <span class="field-label-wrap">
+          <span class="heading-ico" aria-hidden="true">${ico('power', 14)}</span>
+          <span class="field-label">${esc(t(state.lang, 'autostartLabel'))}</span>
+        </span>
         <label class="switch">
           <input
             type="checkbox"
@@ -59,10 +70,56 @@ export function renderSettingsTab({ state, esc, ico }) {
     `
     : '';
 
+  const apiKeyInlineHtml = state.apiKeyFromEnv
+    ? draftApiKey.trim()
+      ? `
+        <div class="api-key-inline-actions">
+          <button
+            class="icon-btn ${apiKeyCopied ? 'is-copied' : ''}"
+            type="button"
+            data-action="copy-api-key"
+            title="${esc(t(state.lang, 'settingsApiKeyCopy'))}"
+            aria-label="${esc(t(state.lang, 'settingsApiKeyCopy'))}"
+          >${ico(apiKeyCopied ? 'check' : 'copy', 16)}</button>
+        </div>
+      `
+      : ''
+    : draftApiKey.trim()
+      ? `
+        <div class="api-key-inline-actions">
+          <button
+            class="icon-btn ${apiKeyCopied ? 'is-copied' : ''}"
+            type="button"
+            data-action="copy-api-key"
+            title="${esc(t(state.lang, 'settingsApiKeyCopy'))}"
+            aria-label="${esc(t(state.lang, 'settingsApiKeyCopy'))}"
+          >${ico(apiKeyCopied ? 'check' : 'copy', 16)}</button>
+          <button
+            class="icon-btn"
+            type="button"
+            data-action="generate-api-key"
+            title="${esc(t(state.lang, 'settingsApiKeyReplace'))}"
+            aria-label="${esc(t(state.lang, 'settingsApiKeyReplace'))}"
+          >${ico('rotate', 16)}</button>
+        </div>
+      `
+      : `
+        <button
+          class="api-key-inline-btn"
+          type="button"
+          data-action="generate-api-key"
+        >${esc(t(state.lang, 'settingsApiKeyGenerate'))}</button>
+      `;
+
   return `
-    <div class="settings-list">
+    <div class="settings-view">
+      <h2 class="settings-heading"><span class="heading-ico" aria-hidden="true">${ico('sliders', 15)}</span><span>${esc(t(state.lang, 'tabSettings'))}</span></h2>
+
       <div class="settings-row">
-        <span class="field-label">${esc(t(state.lang, 'settingsLangLabel'))}</span>
+        <span class="field-label-wrap">
+          <span class="heading-ico" aria-hidden="true">${ico('globe', 14)}</span>
+          <span class="field-label">${esc(t(state.lang, 'settingsLangLabel'))}</span>
+        </span>
         <select class="select settings-select" data-field="langSelect" aria-label="${esc(t(state.lang, 'settingsLangLabel'))}">
           ${LANG_OPTIONS.map(
             (o) => `<option value="${o.code}" ${o.code === state.lang ? 'selected' : ''}>${o.label}</option>`,
@@ -70,12 +127,22 @@ export function renderSettingsTab({ state, esc, ico }) {
         </select>
       </div>
 
+      ${autostartHtml}
+
       <div class="settings-row settings-row-stack">
         <div class="settings-row-head">
-          <div class="field-label-col">
+          <span class="field-label-wrap">
+            <span class="heading-ico" aria-hidden="true">${ico('repeat', 14)}</span>
             <span class="field-label">${esc(t(state.lang, 'settingsFallbackLabel'))}</span>
-            <div class="field-hint">${esc(t(state.lang, 'settingsFallbackHint'))}</div>
-          </div>
+            ${renderInfoButton({
+              id: 'settings-fallback',
+              label: t(state.lang, 'settingsFallbackLabel'),
+              text: t(state.lang, 'settingsFallbackHint'),
+              openInfoId: state.openInfoId,
+              esc,
+              ico,
+            })}
+          </span>
           <label class="switch">
             <input
               type="checkbox"
@@ -88,62 +155,70 @@ export function renderSettingsTab({ state, esc, ico }) {
         ${fallbackSlotsHtml}
       </div>
 
+      <div class="section-divider"></div>
+
       <div class="settings-row settings-row-stack">
-        <div class="field-label-col">
+        <span class="field-label-wrap">
+          <span class="heading-ico" aria-hidden="true">${ico('key', 14)}</span>
           <span class="field-label">${esc(t(state.lang, 'settingsApiKeyLabel'))}</span>
-          <div class="field-hint">
-            ${esc(t(state.lang, state.apiKeyFromEnv ? 'settingsApiKeyEnvNote' : 'settingsApiKeyHint'))}
+          ${renderInfoButton({
+            id: 'settings-apikey',
+            label: t(state.lang, 'settingsApiKeyLabel'),
+            text: t(state.lang, state.apiKeyFromEnv ? 'settingsApiKeyEnvNote' : 'settingsApiKeyHint'),
+            openInfoId: state.openInfoId,
+            esc,
+            ico,
+          })}
+        </span>
+        <div class="api-key-control is-full">
+          <div class="api-key-box">
+            <input
+              class="input api-key-input"
+              type="text"
+              spellcheck="false"
+              autocomplete="off"
+              data-field="apiKeyInput"
+              value="${esc(draftApiKey)}"
+              placeholder="${esc(t(state.lang, 'settingsApiKeyOff'))}"
+              ${state.apiKeyFromEnv ? 'disabled' : ''}
+            />
+            ${apiKeyInlineHtml}
           </div>
-        </div>
-        <div class="api-key-row">
-          <input
-            class="input api-key-input"
-            type="text"
-            spellcheck="false"
-            autocomplete="off"
-            data-field="apiKeyInput"
-            value="${esc(state.apiKeyFromEnv ? state.apiKey : (state.config?.apiKey || ''))}"
-            placeholder="${esc(t(state.lang, 'settingsApiKeyPlaceholder'))}"
-            ${state.apiKeyFromEnv ? 'disabled' : ''}
-          />
           ${
             !state.apiKeyFromEnv
-              ? `<button class="btn-ghost" type="button" data-action="generate-api-key">
-                  ${esc(t(state.lang, 'settingsApiKeyGenerate'))}
-                </button>`
-              : ''
-          }
-          <button class="btn-ghost" type="button" data-action="copy-api-key">
-            ${esc(t(state.lang, 'settingsApiKeyCopy'))}
-          </button>
-          ${
-            !state.apiKeyFromEnv
-              ? `<button class="btn-primary" type="button" data-action="save-api-key" ${state.savingApiKey ? 'disabled' : ''}>
-                  ${esc(t(state.lang, 'saveBtn'))}
-                </button>`
+              ? `<button
+                  class="btn-primary"
+                  type="button"
+                  data-action="save-api-key"
+                  ${!apiKeyDirty || state.savingApiKey ? 'disabled' : ''}
+                >${esc(t(state.lang, 'saveBtn'))}</button>`
               : ''
           }
         </div>
       </div>
 
-      ${autostartHtml}
+      <div class="section-divider"></div>
 
       <div class="settings-row">
-        <div class="field-label-col">
+        <span class="field-label-wrap">
+          <span class="heading-ico" aria-hidden="true">${ico('activity', 14)}</span>
           <span class="field-label">${esc(t(state.lang, 'settingsPauseLabel'))}</span>
-          <div class="field-hint">${esc(t(state.lang, state.paused ? 'statusPaused' : 'statusOnline'))}</div>
-        </div>
-        <button
-          class="btn-ghost ${state.paused ? 'is-warn' : ''}"
-          type="button"
-          data-action="pause"
-        >
-          ${esc(t(state.lang, state.paused ? 'settingsResumeBtn' : 'settingsPauseBtn'))}
-        </button>
+        </span>
+        <label class="switch">
+          <input
+            type="checkbox"
+            data-action="toggle-accept-requests"
+            ${!state.paused ? 'checked' : ''}
+          />
+          <span class="switch-track"></span>
+        </label>
       </div>
 
       <div class="settings-row">
-        <span class="field-label">${esc(t(state.lang, 'settingsRestartLabel'))}</span>
+        <span class="field-label-wrap">
+          <span class="heading-ico" aria-hidden="true">${ico('server', 14)}</span>
+          <span class="field-label">${esc(t(state.lang, 'settingsRestartLabel'))}</span>
+        </span>
         <button class="btn-ghost" type="button" data-action="restart">
           ${esc(t(state.lang, 'settingsRestartBtn'))}
         </button>

@@ -9,6 +9,7 @@ import {
   ensureEstimatedUsage,
   formatOpenAiCompletion,
   formatSseChunk,
+  getEffectiveAvailableMap,
   isReasoningUnsupportedError,
   parseMessages,
   resolveRoute,
@@ -49,10 +50,11 @@ export async function executeChatCompletion({
   sendJson,
 }) {
   const parsedRaw = parseMessages(body);
+  const effectiveAvailable = getEffectiveAvailableMap(det.map, currentCfg.providers);
   const baseRoute = resolveRoute({
     pathProvider,
     rawModel: parsedRaw.rawModel,
-    availableProviders: det.map,
+    availableProviders: effectiveAvailable,
   });
   const route = applyProviderConfigToRoute(baseRoute, currentCfg.providers, parsedRaw.reasoningEffort);
 
@@ -63,17 +65,20 @@ export async function executeChatCompletion({
   const plan = buildExecutionPlan({
     primaryRoute: route,
     fallbackConfig: currentCfg.fallback,
-    availableProviders: det.map,
+    availableProviders: effectiveAvailable,
     providerConfigs: currentCfg.providers,
     requestReasoningEffort: parsedRaw.reasoningEffort,
   });
 
   if (plan.length === 0) {
     const spec = CLI_PROVIDERS[route.provider];
+    const isDisabled = Boolean(det.map[route.provider]) && currentCfg.providers?.[route.provider]?.enabled === false;
     return sendJson(res, 503, {
       error: {
-        message: `CLI "${route.provider}" (${spec?.bin || route.provider}) is not installed or not in PATH.`,
-        installHint: spec?.installHint || '',
+        message: isDisabled
+          ? `CLI "${route.provider}" is disabled in dashboard settings.`
+          : `CLI "${route.provider}" (${spec?.bin || route.provider}) is not installed or not in PATH.`,
+        installHint: isDisabled ? '' : spec?.installHint || '',
       },
     });
   }

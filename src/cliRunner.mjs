@@ -161,6 +161,18 @@ export function fetchLiveOpenCodeModels({ binPath, extendedPath }) {
   return parseOpenCodeModelsOutput(res.stdout || '');
 }
 
+export function fetchLiveKiloModels({ binPath, extendedPath }) {
+  const target = binPath || 'kilo';
+  const res = spawnSync(target, ['models'], {
+    encoding: 'utf8',
+    timeout: 10_000,
+    env: buildProcessEnv(extendedPath),
+    ...getSpawnOptionsForBin(target),
+  });
+  if (res.status !== 0) return [];
+  return parseOpenCodeModelsOutput(res.stdout || '');
+}
+
 export function fetchLiveKiroModels({ binPath, extendedPath }) {
   const target = binPath || 'kiro-cli';
   const res = spawnSync(target, ['chat', '--list-models', '--format', 'json'], {

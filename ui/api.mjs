@@ -124,8 +124,10 @@ export function createGatewayApi({ state, render, showToast, saveUiState, saveSt
       if (!res.ok || !json.ok) throw new Error(json?.error?.message || 'save_failed');
       state.config = json.config;
       showToast(t(state.lang, 'savedToast'));
+      return true;
     } catch {
       showToast(t(state.lang, 'errorSave'), true);
+      return false;
     } finally {
       state.savingProvider = null;
       render();
@@ -148,8 +150,10 @@ export function createGatewayApi({ state, render, showToast, saveUiState, saveSt
       state.apiKey = cleanKey;
       saveStoredApiKey(cleanKey);
       showToast(t(state.lang, 'savedToast'));
+      return true;
     } catch {
       showToast(t(state.lang, 'errorSave'), true);
+      return false;
     } finally {
       state.savingApiKey = false;
       render();

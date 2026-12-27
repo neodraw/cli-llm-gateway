@@ -1,0 +1,107 @@
+:root {
+  /* Surfaces & Lines (monochrome) */
+  --gw-canvas: #f6f6f7;
+  --gw-bg: #ffffff;
+  --gw-surface: #f4f4f5;
+  --gw-surface-active: #e4e4e7;
+  --gw-line: #ececef;
+  --gw-border: #e2e2e6;
+
+  /* Text (3 levels) */
+  --gw-text-strong: #18181b;
+  --gw-text-muted: #71717a;
+  --gw-text-subtle: #a1a1aa;
+
+  /* Accent & Semantics */
+  --gw-accent: #18181b;
+  --gw-accent-fg: #ffffff;
+  --gw-ok: #15803d;
+  --gw-warn: #b45309;
+  --gw-danger: #dc2626;
+  --gw-backdrop: rgba(24, 24, 27, 0.24);
+
+  /* Typography (4 sizes + KPI number, 2 weights) */
+  --gw-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, sans-serif;
+  --gw-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+  --gw-fs-12: 12px;
+  --gw-fs-13: 13px;
+  --gw-fs-14: 14px;
+  --gw-fs-17: 17px;
+  --gw-fs-28: 28px;
+  --gw-fw-reg: 400;
+  --gw-fw-semi: 600;
+
+  /* Spacing scale (4 / 8 / 12 / 16 / 24 / 32) */
+  --gw-sp-4: 4px;
+  --gw-sp-8: 8px;
+  --gw-sp-12: 12px;
+  --gw-sp-16: 16px;
+  --gw-sp-24: 24px;
+  --gw-sp-32: 32px;
+
+  /* Radii & Shadow */
+  --gw-radius-win: 16px;
+  --gw-radius-lg: 14px;
+  --gw-radius-md: 10px;
+  --gw-radius-sm: 8px;
+  --gw-radius-pill: 999px;
+  --gw-shadow: 0 10px 32px rgba(24, 24, 27, 0.07);
+  --gw-shadow-pop: 0 8px 24px rgba(24, 24, 27, 0.12);
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--gw-canvas);
+  color: var(--gw-text-strong);
+  font-family: var(--gw-font);
+  font-size: var(--gw-fs-13);
+  font-weight: var(--gw-fw-reg);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+button, input, select, textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+:focus-visible {
+  outline: 2px solid var(--gw-accent);
+  outline-offset: 2px;
+}
+
+/* Thin unified scrollbar */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--gw-border) transparent;
+}
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--gw-border);
+  border-radius: var(--gw-radius-pill);
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}

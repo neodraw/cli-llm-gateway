@@ -16,6 +16,7 @@ Routes standard OpenAI `/v1/chat/completions` requests (including SSE streaming 
 | **Codex CLI** | `codex` | `--sandbox read-only --ephemeral --no-subagents`, images, live models (`~/.codex/models_cache.json`), cached token telemetry |
 | **Antigravity CLI** | `agy` | Live SSE streaming (`--output-format stream-json`), image paths, live model discovery (`agy models`) |
 | **Mistral Vibe** | `vibe` | Live SSE streaming (`--output streaming`), live models (`~/.vibe/model_catalog_cache.json`), `--thinking`, Mistral Free / Experiment tier |
+| **Kilo Code** | `kilo` | Live SSE streaming (`kilo run --auto --format json`), images (`--file`), live models (`kilo models`), `--variant`, built-in Auto Free router (`kilo-auto/free`) |
 
 ## Quick Start
 

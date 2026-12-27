@@ -1,4 +1,4 @@
-// Pure model catalog helpers shared across Providers, Models, and Test tabs.
+// Pure model catalog helpers shared across Providers, Models, Model Picker, and Test tabs.
 
 export function stripCanonicalPrefixForProvider(providerId, modelId) {
   const val = String(modelId || '').trim();
@@ -26,7 +26,7 @@ export function formatCopyableModelId(providerId, rawModelId) {
 }
 
 /**
- * Single source of truth for all models of a provider across Providers, Models, and Test tabs.
+ * Single source of truth for all models of a provider across Providers, Models, Picker, and Test tabs.
  * Combines curated presets + live-discovered models + saved custom defaultModel, deduplicated by canonical ID.
  */
 export function getProviderModels(state, providerId) {
@@ -73,7 +73,7 @@ export function getProviderModelOptions(state, providerId) {
   return list;
 }
 
-function getOpenCodeSubgroup(copyId) {
+export function getOpenCodeSubgroup(copyId) {
   if (!copyId.startsWith('opencode/')) {
     return { id: 'opencode', label: 'opencode' };
   }
@@ -83,7 +83,11 @@ function getOpenCodeSubgroup(copyId) {
     return { id: 'opencode', label: 'opencode' };
   }
   const vendor = rest.slice(0, slashIdx);
-  return { id: vendor.toLowerCase(), label: vendor };
+  const low = vendor.toLowerCase();
+  if (low === 'apikey-fan' || low.startsWith('apikey-fan-')) {
+    return { id: 'apikey-fan', label: 'apikey-fan' };
+  }
+  return { id: low, label: vendor };
 }
 
 function sortOpenCodeSubgroups(subgroups) {
@@ -91,6 +95,7 @@ function sortOpenCodeSubgroups(subgroups) {
     if (id === 'opencode') return 0;
     if (id === 'opencode-go') return 1;
     if (id === 'openrouter') return 2;
+    if (id === 'apikey-fan') return 3;
     return 10;
   };
   return subgroups.sort((a, b) => {
@@ -99,8 +104,12 @@ function sortOpenCodeSubgroups(subgroups) {
   });
 }
 
+export function isProviderEnabled(state, providerId) {
+  return state?.config?.providers?.[providerId]?.enabled !== false;
+}
+
 export function buildCopyableModelsByProvider(state) {
-  const installed = (state.providers || []).filter((p) => p.installed);
+  const installed = (state.providers || []).filter((p) => p.installed && isProviderEnabled(state, p.id));
   const groups = [];
   const q = String(state.searchQuery || '').trim().toLowerCase();
 
@@ -154,11 +163,84 @@ export function buildCopyableModelsByProvider(state) {
 }
 
 export function buildTestBaseModelGroups(state) {
-  const installed = (state.providers || []).filter((p) => p.installed);
+  const installed = (state.providers || []).filter((p) => p.installed && isProviderEnabled(state, p.id));
   const groups = [];
   for (const prov of installed) {
     const items = getProviderModels(state, prov.id).map((e) => e.canonical);
     if (items.length > 0) groups.push({ id: prov.id, label: prov.label, items });
   }
   return groups;
+}
+
+/**
+ * Builds structured sections for the shared Model Picker modal.
+ * - mode === 'provider': only models for `providerId`, option values are `raw` (provider-local ID)
+ * - mode === 'test': models across installed providers (optionally filtered by `filterProvider`), values are `canonical`
+ */
+export function buildModelPickerData({ state, mode, providerId, filterProvider = '', query = '' }) {
+  const q = String(query || '').trim();
+  const qLow = q.toLowerCase();
+  const installed = (state.providers || []).filter((p) => p.installed);
+  const activeProviders = installed.filter((p) => isProviderEnabled(state, p.id));
+
+  const targetProviders =
+    mode === 'provider'
+      ? installed.filter((p) => p.id === providerId)
+      : filterProvider
+        ? activeProviders.filter((p) => p.id === filterProvider)
+        : activeProviders;
+
+  const recommended = [];
+  const groupMap = new Map();
+  let exactMatch = false;
+
+  const matchesQuery = (entry, provLabel) => {
+    if (!qLow) return true;
+    return (
+      entry.canonical.toLowerCase().includes(qLow) ||
+      entry.raw.toLowerCase().includes(qLow) ||
+      provLabel.toLowerCase().includes(qLow)
+    );
+  };
+
+  for (const prov of targetProviders) {
+    const entries = getProviderModels(state, prov.id);
+    for (const entry of entries) {
+      const value = mode === 'provider' ? entry.raw : entry.canonical;
+      if (!value) continue;
+      if (qLow && (value.toLowerCase() === qLow || entry.canonical.toLowerCase() === qLow)) {
+        exactMatch = true;
+      }
+      if (!matchesQuery(entry, prov.label)) continue;
+
+      const item = { value, label: entry.canonical };
+      if (entry.isPreset) {
+        recommended.push(item);
+        continue;
+      }
+
+      if (prov.id === 'opencode') {
+        const sub = getOpenCodeSubgroup(entry.canonical);
+        const key = `opencode:${sub.id}`;
+        if (!groupMap.has(key)) groupMap.set(key, { id: sub.id, label: sub.label, isOpenCode: true, items: [] });
+        groupMap.get(key).items.push(item);
+      } else {
+        const key = prov.id;
+        if (!groupMap.has(key)) groupMap.set(key, { id: prov.id, label: prov.label, isOpenCode: false, items: [] });
+        groupMap.get(key).items.push(item);
+      }
+    }
+  }
+
+  const ocGroups = sortOpenCodeSubgroups([...groupMap.values()].filter((g) => g.isOpenCode));
+  const otherGroups = [...groupMap.values()].filter((g) => !g.isOpenCode);
+  const groups = [...ocGroups, ...otherGroups];
+
+  const customValue = q && !exactMatch ? q : '';
+  return {
+    providers: activeProviders,
+    recommended,
+    groups,
+    customValue,
+  };
 }
