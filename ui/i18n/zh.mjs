@@ -78,7 +78,7 @@ export default Object.freeze({
   settingsFallbackHint: "主提供商响应出错时，按顺序将请求转发到备用提供商",
   settingsFallbackSlotLabel: "备用提供商",
   settingsWarmPoolLabel: "热启动工作池",
-  settingsWarmPoolHint: "保持 CLI 进程预热（OpenCode、Codex、Claude Code、Antigravity）以降低冷启动延迟，空闲自动释放，异常自动回退。",
+  settingsWarmPoolHint: "通过预热 CLI 进程（OpenCode、Kilo Code、Codex、Claude Code、Antigravity、Mistral Vibe、Cursor）将响应提速 3–5 倍，支持空闲自动释放与异常安全回退。可关闭以退回冷启动模式，但建议保持开启。",
   settingsWarmPoolTtl: "空闲超时",
   settingsWarmPoolCooldown: "释放全部",
   settingsWarmPoolActive: "已预热",
@@ -126,4 +126,9 @@ export default Object.freeze({
   settingsCorsAdd: "添加",
   settingsCorsPlaceholder: "http://192.168.1.50:8789",
   settingsCorsEmpty: "尚未添加外部网页来源",
+  providerWarmTitle: "预热工作进程活跃",
+  settingsGroupInterface: "界面",
+  settingsGroupProviders: "提供商",
+  settingsGroupSecurity: "安全",
+  settingsGroupControl: "控制",
 });

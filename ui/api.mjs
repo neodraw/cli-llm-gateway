@@ -2,7 +2,15 @@
 
 import { LANG_OPTIONS, t } from './i18n.mjs';
 
-export function createGatewayApi({ state, render, showToast, saveUiState, saveStoredApiKey, uiStoreKey }) {
+export function createGatewayApi({
+  state,
+  render,
+  showToast,
+  saveUiState,
+  saveStoredApiKey,
+  uiStoreKey,
+  onWarmPoolUpdated,
+}) {
   function apiFetch(url, options = {}) {
     const headers = new Headers(options.headers || {});
     if (state.apiKey) {
@@ -11,18 +19,32 @@ export function createGatewayApi({ state, render, showToast, saveUiState, saveSt
     return fetch(url, { ...options, headers });
   }
 
+  function warmPoolSig(wp) {
+    if (!Array.isArray(wp?.active)) return '';
+    return wp.active
+      .map((a) => `${a.provider}:${a.ready === false ? 0 : 1}`)
+      .sort()
+      .join(',');
+  }
+
+  function applyWarmPool(nextWarmPool) {
+    state.warmPool = nextWarmPool || null;
+    state.warmPoolSyncedAt = Date.now();
+    onWarmPoolUpdated?.();
+  }
+
   async function pollHealth() {
     try {
       const res = await fetch('/health', { cache: 'no-store' });
       if (!res.ok) throw new Error('unhealthy');
       const json = await res.json();
-      const prevWarmCount = state.warmPool?.active?.length || 0;
-      const nextWarmCount = json.warmPool?.active?.length || 0;
-      const changed = !state.online || state.paused !== Boolean(json.paused) || prevWarmCount !== nextWarmCount;
+      const prevWarmSig = warmPoolSig(state.warmPool);
+      const nextWarmSig = warmPoolSig(json.warmPool);
+      const changed = !state.online || state.paused !== Boolean(json.paused) || prevWarmSig !== nextWarmSig;
       state.online = true;
       state.paused = Boolean(json.paused);
-      state.warmPool = json.warmPool || null;
-      if (state.settingsOpen && !state.authLocked) {
+      applyWarmPool(json.warmPool);
+      if (state.tab === 'settings' && !state.authLocked) {
         void refreshNetwork();
       }
       if (changed) render();
@@ -44,7 +66,7 @@ export function createGatewayApi({ state, render, showToast, saveUiState, saveSt
       const healthRes = await healthRaw.json();
       state.online = Boolean(healthRes?.ok);
       state.paused = Boolean(healthRes?.paused);
-      state.warmPool = healthRes?.warmPool || null;
+      applyWarmPool(healthRes?.warmPool);
 
       const cfgRaw = await apiFetch('/v1/config');
       if (cfgRaw.status === 401) {
@@ -121,6 +143,15 @@ export function createGatewayApi({ state, render, showToast, saveUiState, saveSt
     }
   }
 
+  function extractErrorMessage(res, json, fallbackKey = 'errorSave') {
+    const serverMsg = typeof json?.error?.message === 'string' ? json.error.message.trim() : '';
+    if (res?.status === 401) {
+      state.authLocked = true;
+      return serverMsg || t(state.lang, 'authInvalidToast');
+    }
+    return serverMsg || t(state.lang, fallbackKey);
+  }
+
   async function saveProviderConfig(providerId, patch) {
     state.savingProvider = providerId;
     render();
@@ -130,13 +161,13 @@ export function createGatewayApi({ state, render, showToast, saveUiState, saveSt
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ providers: { [providerId]: patch } }),
       });
-      const json = await res.json();
-      if (!res.ok || !json.ok) throw new Error(json?.error?.message || 'save_failed');
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) throw new Error(extractErrorMessage(res, json));
       state.config = json.config;
       showToast(t(state.lang, 'savedToast'));
       return true;
-    } catch {
-      showToast(t(state.lang, 'errorSave'), true);
+    } catch (err) {
+      showToast(err?.message || t(state.lang, 'errorSave'), true);
       return false;
     } finally {
       state.savingProvider = null;
@@ -154,16 +185,16 @@ export function createGatewayApi({ state, render, showToast, saveUiState, saveSt
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ apiKey: cleanKey }),
       });
-      const json = await res.json();
-      if (!res.ok || !json.ok) throw new Error(json?.error?.message || 'save_failed');
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) throw new Error(extractErrorMessage(res, json));
       state.config = json.config;
       state.apiKeySet = Boolean(json.apiKeySet);
       state.apiKey = cleanKey;
       saveStoredApiKey(cleanKey);
       showToast(t(state.lang, 'savedToast'));
       return true;
-    } catch {
-      showToast(t(state.lang, 'errorSave'), true);
+    } catch (err) {
+      showToast(err?.message || t(state.lang, 'errorSave'), true);
       return false;
     } finally {
       state.savingApiKey = false;
@@ -191,13 +222,14 @@ export function createGatewayApi({ state, render, showToast, saveUiState, saveSt
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ paused: !state.paused }),
       });
-      const json = await res.json();
-      if (!res.ok || !json.ok) throw new Error('pause_failed');
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) throw new Error(extractErrorMessage(res, json));
       state.paused = Boolean(json.paused);
       render();
       showToast(t(state.lang, state.paused ? 'pausedToast' : 'resumedToast'));
-    } catch {
-      showToast(t(state.lang, 'errorSave'), true);
+    } catch (err) {
+      showToast(err?.message || t(state.lang, 'errorSave'), true);
+      render();
     }
   }
 
@@ -226,12 +258,12 @@ export function createGatewayApi({ state, render, showToast, saveUiState, saveSt
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled }),
       });
-      const json = await res.json();
-      if (!res.ok || !json.ok) throw new Error('autostart_failed');
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) throw new Error(extractErrorMessage(res, json));
       state.autostart = { supported: Boolean(json.supported), enabled: Boolean(json.enabled) };
       showToast(t(state.lang, state.autostart.enabled ? 'autostartOnToast' : 'autostartOffToast'));
-    } catch {
-      showToast(t(state.lang, 'errorSave'), true);
+    } catch (err) {
+      showToast(err?.message || t(state.lang, 'errorSave'), true);
     } finally {
       state.autostartBusy = false;
       render();
@@ -268,20 +300,20 @@ export function createGatewayApi({ state, render, showToast, saveUiState, saveSt
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ fallback: nextFallback }),
       });
-      const json = await res.json();
-      if (!res.ok || !json.ok) throw new Error('save_failed');
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) throw new Error(extractErrorMessage(res, json));
       if (json.config) state.config = json.config;
       render();
       showToast(t(state.lang, 'savedToast'));
-    } catch {
+    } catch (err) {
       state.config = { ...state.config, fallback: prev };
       render();
-      showToast(t(state.lang, 'errorSave'), true);
+      showToast(err?.message || t(state.lang, 'errorSave'), true);
     }
   }
 
   async function saveWarmPoolConfig(patch) {
-    const prev = state.config?.warmPool || { enabled: false, ttlMs: 300_000 };
+    const prev = state.config?.warmPool || { enabled: true, ttlMs: 300_000 };
     const nextWarm = {
       enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : Boolean(prev.enabled),
       ttlMs: Number(patch.ttlMs) > 0 ? Number(patch.ttlMs) : prev.ttlMs || 300_000,
@@ -294,16 +326,16 @@ export function createGatewayApi({ state, render, showToast, saveUiState, saveSt
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ warmPool: nextWarm }),
       });
-      const json = await res.json();
-      if (!res.ok || !json.ok) throw new Error('save_failed');
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) throw new Error(extractErrorMessage(res, json));
       if (json.config) state.config = json.config;
       await pollHealth();
       render();
       showToast(t(state.lang, 'savedToast'));
-    } catch {
+    } catch (err) {
       state.config = { ...state.config, warmPool: prev };
       render();
-      showToast(t(state.lang, 'errorSave'), true);
+      showToast(err?.message || t(state.lang, 'errorSave'), true);
     }
   }
 
@@ -314,13 +346,14 @@ export function createGatewayApi({ state, render, showToast, saveUiState, saveSt
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
       });
-      const json = await res.json();
-      if (!res.ok || !json.ok) throw new Error('cooldown_failed');
-      state.warmPool = json.warmPool || null;
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) throw new Error(extractErrorMessage(res, json));
+      applyWarmPool(json.warmPool);
       render();
       showToast(t(state.lang, 'savedToast'));
-    } catch {
-      showToast(t(state.lang, 'errorSave'), true);
+    } catch (err) {
+      showToast(err?.message || t(state.lang, 'errorSave'), true);
+      render();
     }
   }
 

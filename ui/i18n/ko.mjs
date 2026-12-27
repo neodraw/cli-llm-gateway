@@ -78,7 +78,7 @@ export default Object.freeze({
   settingsFallbackHint: "기본 공급자 응답 오류 시 예비 공급자로 순서대로 요청을 전달합니다",
   settingsFallbackSlotLabel: "예비 공급자",
   settingsWarmPoolLabel: "웜 워커 풀",
-  settingsWarmPoolHint: "CLI 워커(OpenCode, Codex, Claude Code, Antigravity)를 예열 상태로 유지해 초기 지연 시간을 줄입니다. 유휴 시 자동 종료됩니다.",
+  settingsWarmPoolHint: "CLI 워커(OpenCode, Kilo Code, Codex, Claude Code, Antigravity, Mistral Vibe, Cursor)를 예열해 응답 속도를 3–5배 높입니다(자동 쿨다운 및 안전한 폴백 지원). 보수적 콜드 모드로 끌 수 있지만 켜두는 것을 권장합니다.",
   settingsWarmPoolTtl: "유휴 시간",
   settingsWarmPoolCooldown: "쿨다운",
   settingsWarmPoolActive: "활성",
@@ -126,4 +126,9 @@ export default Object.freeze({
   settingsCorsAdd: "추가",
   settingsCorsPlaceholder: "http://192.168.1.50:8789",
   settingsCorsEmpty: "승인된 외부 출처 없음",
+  providerWarmTitle: "웜 워커 활성",
+  settingsGroupInterface: "인터페이스",
+  settingsGroupProviders: "제공자",
+  settingsGroupSecurity: "보안",
+  settingsGroupControl: "제어",
 });

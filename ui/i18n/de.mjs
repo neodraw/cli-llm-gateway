@@ -78,7 +78,7 @@ export default Object.freeze({
   settingsFallbackHint: "Bei einem Fehler des Hauptanbieters wird die Anfrage der Reihe nach an Ersatzanbieter weitergeleitet",
   settingsFallbackSlotLabel: "Ersatzanbieter",
   settingsWarmPoolLabel: "Warm-Worker-Pool",
-  settingsWarmPoolHint: "Hält CLI-Worker warm (OpenCode, Codex, Claude Code, Antigravity) für kürzere Kaltstartzeiten. Kühlt bei Leerlauf automatisch ab.",
+  settingsWarmPoolHint: "3–5× schnellere Antworten durch vorgewärmte CLI-Worker (OpenCode, Kilo Code, Codex, Claude Code, Antigravity, Mistral Vibe, Cursor) mit automatischem Abkühlen und sicherem Fallback. Kann für den klassischen Kaltstart deaktiviert werden (Aktivierung empfohlen).",
   settingsWarmPoolTtl: "Leerlauf-Timeout",
   settingsWarmPoolCooldown: "Abkühlen",
   settingsWarmPoolActive: "Warm",
@@ -126,4 +126,9 @@ export default Object.freeze({
   settingsCorsAdd: "Hinzufügen",
   settingsCorsPlaceholder: "http://192.168.1.50:8789",
   settingsCorsEmpty: "Keine externen Browser-Origins freigegeben",
+  providerWarmTitle: "Warm-Worker aktiv",
+  settingsGroupInterface: "Oberfläche",
+  settingsGroupProviders: "Anbieter",
+  settingsGroupSecurity: "Sicherheit",
+  settingsGroupControl: "Steuerung",
 });

@@ -78,7 +78,7 @@ export default Object.freeze({
   settingsFallbackHint: "メインプロバイダーがエラーになった場合、予備プロバイダーへ順に転送します",
   settingsFallbackSlotLabel: "予備プロバイダー",
   settingsWarmPoolLabel: "ウォームワーカープール",
-  settingsWarmPoolHint: "CLIワーカー（OpenCode、Codex、Claude Code、Antigravity）をウォーム状態に保ち、初回応答を高速化します。アイドル時に自動終了します。",
+  settingsWarmPoolHint: "CLIワーカー（OpenCode、Kilo Code、Codex、Claude Code、Antigravity、Mistral Vibe、Cursor）を予熱して応答を3〜5倍高速化します（自動クールダウン・安全なフォールバック付き）。従来のコールド起動へ無効化も可能ですが、有効のままを推奨します。",
   settingsWarmPoolTtl: "アイドル時間",
   settingsWarmPoolCooldown: "クールダウン",
   settingsWarmPoolActive: "ウォーム中",
@@ -126,4 +126,9 @@ export default Object.freeze({
   settingsCorsAdd: "追加",
   settingsCorsPlaceholder: "http://192.168.1.50:8789",
   settingsCorsEmpty: "外部オリジンは未登録です",
+  providerWarmTitle: "ウォームワーカー稼働中",
+  settingsGroupInterface: "インターフェース",
+  settingsGroupProviders: "プロバイダー",
+  settingsGroupSecurity: "セキュリティ",
+  settingsGroupControl: "管理",
 });

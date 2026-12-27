@@ -78,7 +78,7 @@ export default Object.freeze({
   settingsFallbackHint: "При ошибке ответа основного провайдера запрос перенаправляется на запасные по очереди",
   settingsFallbackSlotLabel: "Запасной провайдер",
   settingsWarmPoolLabel: "Тёплый пул воркеров",
-  settingsWarmPoolHint: "Держит CLI-воркеры прогретыми (OpenCode, Codex, Claude Code, Antigravity) для быстрого отклика. Автоматически остывает при простое и безопасно откатывается при ошибке.",
+  settingsWarmPoolHint: "Ускоряет отклик в 3–5 раз за счёт прогретых CLI-воркеров (OpenCode, Kilo Code, Codex, Claude Code, Antigravity, Mistral Vibe, Cursor) с автоостыванием и безопасным откатом при ошибке. Можно отключить для классического cold-режима, но обычно рекомендуется оставить включённым.",
   settingsWarmPoolTtl: "Таймаут простоя",
   settingsWarmPoolCooldown: "Остудить",
   settingsWarmPoolActive: "Тёплые",
@@ -126,4 +126,9 @@ export default Object.freeze({
   settingsCorsAdd: "Добавить",
   settingsCorsPlaceholder: "http://192.168.1.50:8789",
   settingsCorsEmpty: "Сторонние веб-источники не добавлены",
+  providerWarmTitle: "Тёплый воркер активен",
+  settingsGroupInterface: "Интерфейс",
+  settingsGroupProviders: "Провайдеры",
+  settingsGroupSecurity: "Безопасность",
+  settingsGroupControl: "Управление",
 });

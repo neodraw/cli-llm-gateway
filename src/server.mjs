@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 
 import { AUTO_PROVIDER_PRIORITY, PROVIDER_IDS } from './presets.mjs';
 import {
+  WARM_POOL_SUPPORTED_PROVIDERS,
   buildOpenAiModelsList,
   buildPresetsList,
   getEffectiveAvailableMap,
@@ -314,10 +315,19 @@ export function createGatewayHandler({
 } = {}) {
   const envApiKey = String(envApiKeyOption || '').trim();
   const allowedOriginSet = parseAllowedOrigins(allowedOriginsOption);
-  const envWarmEnabled =
-    process.env.WARM_POOL_ENABLED === '1' || String(process.env.WARM_POOL_ENABLED || '').toLowerCase() === 'true';
+  const rawEnvWarm = process.env.WARM_POOL_ENABLED;
+  const envWarmOverride =
+    rawEnvWarm === undefined || String(rawEnvWarm).trim() === ''
+      ? null
+      : rawEnvWarm === '1' || String(rawEnvWarm).toLowerCase() === 'true';
   const envWarmTtlMs = Number(process.env.WARM_POOL_TTL_MS || 0);
-  const warmPool = warmPoolOption || createWarmPool({ runColdFn: runCliFn });
+  // Only attach a live warmPool automatically when using real runCliProcess (not mocked unit tests).
+  const warmPool =
+    warmPoolOption !== null
+      ? warmPoolOption
+      : runCliFn === runCliProcess
+        ? createWarmPool({ runColdFn: runCliFn })
+        : null;
   const extendedPath = buildExtendedPath();
   let cachedDetection = null;
   let cacheExpiresAt = 0;
@@ -396,11 +406,23 @@ export function createGatewayHandler({
   const configStore = createConfigStore(configPath);
 
   function getEffectiveWarmPoolConfig() {
-    const cfgWarm = configStore.get().warmPool || { enabled: false, ttlMs: 300_000 };
+    const cfgWarm = configStore.get().warmPool || { enabled: true, ttlMs: 300_000 };
     return {
-      enabled: Boolean(cfgWarm.enabled || envWarmEnabled),
+      enabled: envWarmOverride !== null ? envWarmOverride : cfgWarm.enabled !== false,
       ttlMs: envWarmTtlMs > 0 ? envWarmTtlMs : cfgWarm.ttlMs,
     };
+  }
+
+  function getWarmPoolStatusSnapshot() {
+    const effWarm = getEffectiveWarmPoolConfig();
+    const st = warmPool
+      ? warmPool.status()
+      : {
+          supportedProviders: [...WARM_POOL_SUPPORTED_PROVIDERS],
+          active: [],
+          stats: { hits: 0, misses: 0, fallbacks: 0, spawned: 0, evicted: 0 },
+        };
+    return { enabled: effWarm.enabled, ttlMs: effWarm.ttlMs, ...st };
   }
 
   async function getDetection(forceRefresh = false) {
@@ -612,7 +634,6 @@ export function createGatewayHandler({
       const canRefresh = refresh && (!activeApiKey || isRequestAuthorized(req, activeApiKey));
       const det = await getDetection(canRefresh);
       const eff = getEffectiveAvailableMap(det.map, configStore.get().providers);
-      const effWarm = getEffectiveWarmPoolConfig();
       return replyJson(200, {
         ok: true,
         service: 'cli-llm-gateway',
@@ -621,11 +642,7 @@ export function createGatewayHandler({
         providers: eff,
         available: PROVIDER_IDS.filter((id) => eff[id]),
         autoPriority: AUTO_PROVIDER_PRIORITY.filter((id) => eff[id]),
-        warmPool: {
-          enabled: effWarm.enabled,
-          ttlMs: effWarm.ttlMs,
-          ...warmPool.status(),
-        },
+        warmPool: getWarmPoolStatusSnapshot(),
         checkedAt: det.checkedAt,
       });
     }
@@ -709,11 +726,10 @@ export function createGatewayHandler({
       try {
         const body = await readJson(req);
         const target = typeof body.provider === 'string' && body.provider.trim() ? body.provider.trim() : null;
-        await warmPool.cooldown(target);
-        const effWarm = getEffectiveWarmPoolConfig();
+        if (warmPool) await warmPool.cooldown(target);
         return replyJson(200, {
           ok: true,
-          warmPool: { enabled: effWarm.enabled, ttlMs: effWarm.ttlMs, ...warmPool.status() },
+          warmPool: getWarmPoolStatusSnapshot(),
         });
       } catch (err) {
         return replyJson(err?.status || 400, { error: { message: err.message } });
@@ -721,7 +737,7 @@ export function createGatewayHandler({
     }
 
     if (pathname === '/v1/admin/restart' && req.method === 'POST') {
-      await warmPool.shutdown();
+      if (warmPool) await warmPool.shutdown();
       sendJson(res, 200, { ok: true, restarting: true });
       if (typeof onRestart === 'function') {
         setTimeout(() => onRestart(), 120);
@@ -841,11 +857,13 @@ export function createGatewayHandler({
             });
           }
           const next = await configStore.update(patch);
-          if (patch?.warmPool && !next.warmPool?.enabled && !envWarmEnabled) {
-            await warmPool.cooldown();
-          } else if (patch?.providers && typeof patch.providers === 'object') {
-            for (const provId of Object.keys(patch.providers)) {
-              await warmPool.cooldown(provId);
+          if (warmPool) {
+            if (patch?.warmPool && !getEffectiveWarmPoolConfig().enabled) {
+              await warmPool.cooldown();
+            } else if (patch?.providers && typeof patch.providers === 'object') {
+              for (const provId of Object.keys(patch.providers)) {
+                await warmPool.cooldown(provId);
+              }
             }
           }
           return replyJson(200, {

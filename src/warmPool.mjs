@@ -218,28 +218,28 @@ export function createWarmPool({
   }
 
   // ---------------------------------------------------------------------------
-  // Driver 1: OpenCode (`opencode serve` + `opencode run --attach`)
+  // Driver 1 & 5: OpenCode / Kilo Code (`serve` + direct local HTTP API)
   // ---------------------------------------------------------------------------
-  async function ensureOpenCodeDaemon({ bin, toolMode, allowUserConfigs, extendedPath, ttlMs, signal }) {
+  async function ensureOpenCodeLikeDaemon(provider, { bin, toolMode, allowUserConfigs, extendedPath, ttlMs, signal }) {
     const mode = normalizeToolMode(toolMode);
-    const key = `opencode|${mode}|${allowUserConfigs ? 'user' : 'iso'}|${bin}`;
+    const key = `${provider}|${mode}|${allowUserConfigs ? 'user' : 'iso'}|${bin}`;
 
     while (true) {
-      const existing = slots.get('opencode');
+      const existing = slots.get(provider);
       if (existing && !existing.destroyed && existing.key === key) {
         await existing.readyPromise;
         if (!existing.destroyed) {
-          armIdleTimer('opencode', existing, ttlMs);
+          armIdleTimer(provider, existing, ttlMs);
           return { entry: existing, isHit: true };
         }
       }
 
-      const inflight = pendingStarts.get('opencode');
+      const inflight = pendingStarts.get(provider);
       if (inflight) {
         if (inflight.key === key) {
           const entry = await inflight.promise;
           if (entry && !entry.destroyed) {
-            armIdleTimer('opencode', entry, ttlMs);
+            armIdleTimer(provider, entry, ttlMs);
             return { entry, isHit: true };
           }
           continue;
@@ -249,21 +249,30 @@ export function createWarmPool({
       }
 
       const startPromise = (async () => {
-        const cur = slots.get('opencode');
+        const cur = slots.get(provider);
         if (cur && !cur.destroyed) {
           stats.evicted += 1;
-          await destroyEntry('opencode', cur);
+          await destroyEntry(provider, cur);
         }
 
-        const runDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cli-gw-warm-oc-')));
+        const runDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), `cli-gw-warm-${provider}-`)));
         const port = await getFreeLocalPort();
-        const mcpNames = allowUserConfigs ? [] : readOpenCodeGlobalMcpNames();
         const serverPassword = crypto.randomBytes(24).toString('base64url');
-        const extraEnv = {
-          ...buildOpenCodeEnv({ toolMode: mode, allowUserConfigs, globalMcpNames: mcpNames }),
-          OPENCODE_SERVER_PASSWORD: serverPassword,
-        };
-        const authHeader = `Basic ${Buffer.from(`opencode:${serverPassword}`).toString('base64')}`;
+        const extraEnv =
+          provider === 'opencode'
+            ? {
+                ...buildOpenCodeEnv({
+                  toolMode: mode,
+                  allowUserConfigs,
+                  globalMcpNames: allowUserConfigs ? [] : readOpenCodeGlobalMcpNames(),
+                }),
+                OPENCODE_SERVER_PASSWORD: serverPassword,
+              }
+            : {
+                OPENCODE_SERVER_PASSWORD: serverPassword,
+                KILO_SERVER_PASSWORD: serverPassword,
+              };
+        const authHeader = `Basic ${Buffer.from(`${provider}:${serverPassword}`).toString('base64')}`;
 
         const child = spawnFn(bin, ['serve', '--hostname', '127.0.0.1', '--port', String(port)], {
           cwd: runDir,
@@ -292,14 +301,14 @@ export function createWarmPool({
         };
 
         child.once('exit', () => {
-          void destroyEntry('opencode', entry);
+          void destroyEntry(provider, entry);
         });
         child.once('error', () => {
-          void destroyEntry('opencode', entry);
+          void destroyEntry(provider, entry);
         });
 
-        slots.set('opencode', entry);
-        armIdleTimer('opencode', entry, ttlMs);
+        slots.set(provider, entry);
+        armIdleTimer(provider, entry, ttlMs);
 
         entry.readyPromise = waitForPortOrExit({
           child,
@@ -311,7 +320,7 @@ export function createWarmPool({
             entry.ready = true;
           })
           .catch(async (err) => {
-            await destroyEntry('opencode', entry);
+            await destroyEntry(provider, entry);
             throw err;
           });
 
@@ -319,13 +328,13 @@ export function createWarmPool({
         return entry;
       })();
 
-      pendingStarts.set('opencode', { key, promise: startPromise });
+      pendingStarts.set(provider, { key, promise: startPromise });
       try {
         const entry = await startPromise;
         return { entry, isHit: false };
       } finally {
-        if (pendingStarts.get('opencode')?.promise === startPromise) {
-          pendingStarts.delete('opencode');
+        if (pendingStarts.get(provider)?.promise === startPromise) {
+          pendingStarts.delete(provider);
         }
       }
     }
@@ -342,14 +351,14 @@ export function createWarmPool({
     };
   }
 
-  async function runOpenCodeWarm(params, ttlMs) {
-    // Keep image attachment requests on cold `opencode run --file` for full compatibility.
+  async function runOpenCodeLikeWarm(provider, params, ttlMs) {
+    // Keep image attachment requests on cold `run --file` for full compatibility.
     if ((params.parsed?.images?.length || 0) > 0) {
       return runColdFn(params);
     }
 
-    const bin = params.binPath || CLI_PROVIDERS.opencode.bin;
-    const { entry, isHit } = await ensureOpenCodeDaemon({
+    const bin = params.binPath || CLI_PROVIDERS[provider].bin;
+    const { entry, isHit } = await ensureOpenCodeLikeDaemon(provider, {
       bin,
       toolMode: params.toolMode,
       allowUserConfigs: params.allowUserConfigs,
@@ -361,7 +370,7 @@ export function createWarmPool({
     if (isHit) stats.hits += 1;
     else stats.misses += 1;
     entry.uses += 1;
-    armIdleTimer('opencode', entry, ttlMs);
+    armIdleTimer(provider, entry, ttlMs);
 
     const reqAbort = new AbortController();
     const onParentAbort = () => reqAbort.abort();
@@ -381,11 +390,11 @@ export function createWarmPool({
         signal: reqAbort.signal,
       });
       if (!createRes.ok) {
-        throw new Error(`opencode serve /session failed (${createRes.status})`);
+        throw new Error(`${provider} serve /session failed (${createRes.status})`);
       }
       const sessionJson = await createRes.json();
       sessionId = sessionJson?.id || null;
-      if (!sessionId) throw new Error('opencode serve did not return session id');
+      if (!sessionId) throw new Error(`${provider} serve did not return session id`);
 
       const msgBody = {
         parts: [{ type: 'text', text: params.parsed?.conversationPrompt || params.parsed?.combinedPrompt || '' }],
@@ -394,7 +403,14 @@ export function createWarmPool({
       const modelObj = splitOpenCodeModel(params.model);
       if (modelObj) msgBody.model = modelObj;
       if (params.reasoningEffort && params.reasoningEffort !== 'off') {
-        msgBody.variant = params.reasoningEffort === 'xhigh' ? 'max' : params.reasoningEffort;
+        msgBody.variant =
+          provider === 'kilo'
+            ? params.reasoningEffort === 'max'
+              ? 'xhigh'
+              : params.reasoningEffort
+            : params.reasoningEffort === 'xhigh'
+              ? 'max'
+              : params.reasoningEffort;
       }
 
       const msgRes = await fetchFn(`${entry.url}/session/${encodeURIComponent(sessionId)}/message`, {
@@ -405,7 +421,7 @@ export function createWarmPool({
       });
       if (!msgRes.ok) {
         const errText = await msgRes.text().catch(() => '');
-        throw new Error(`opencode serve message failed (${msgRes.status}): ${errText.slice(0, 300)}`);
+        throw new Error(`${provider} serve message failed (${msgRes.status}): ${errText.slice(0, 300)}`);
       }
       const data = await msgRes.json();
       const parts = Array.isArray(data?.parts) ? data.parts : [];
@@ -416,7 +432,7 @@ export function createWarmPool({
         .trim();
 
       if (!text) {
-        throw new Error('opencode serve returned empty text');
+        throw new Error(`${provider} serve returned empty text`);
       }
 
       if (params.onDelta) params.onDelta(text);
@@ -443,11 +459,11 @@ export function createWarmPool({
             }
           : null;
 
-      armIdleTimer('opencode', entry, ttlMs);
+      armIdleTimer(provider, entry, ttlMs);
       return {
         content: text,
         usage,
-        model: info.modelID ? `${info.providerID || 'opencode'}/${info.modelID}` : params.model || null,
+        model: info.modelID ? `${info.providerID || provider}/${info.modelID}` : params.model || null,
         telemetry,
       };
     } catch (err) {
@@ -500,6 +516,27 @@ export function createWarmPool({
         stdinData: spec.stdinData,
         extraEnv: buildColdStartOptimizationEnv('claudecode', params.allowUserConfigs),
       };
+    }
+
+    if (provider === 'mistral') {
+      const args = ['-p', '--output', params.streaming ? 'streaming' : 'json'];
+      if (mode === 'pure') args.push('--max-turns', '1');
+      if (params.model) args.push('--model', params.model);
+      if (params.reasoningEffort) {
+        const mapped = params.reasoningEffort === 'minimal' ? 'low' : params.reasoningEffort;
+        args.push('--thinking', mapped);
+      }
+      const key = `mistral|${mode}|${params.model || ''}|${params.reasoningEffort || ''}|${params.streaming ? 's' : 'j'}|${bin}`;
+      return { key, bin, args, stdinData: params.parsed?.combinedPrompt || '', extraEnv: null };
+    }
+
+    if (provider === 'cursor') {
+      const args = ['-p', '--trust', '--output-format', params.streaming ? 'stream-json' : 'json'];
+      if (params.streaming) args.push('--stream-partial-output');
+      if (mode === 'pure') args.push('--mode', 'ask');
+      if (params.model) args.push('--model', params.model);
+      const key = `cursor|${mode}|${params.model || ''}|${params.streaming ? 's' : 'j'}|${bin}`;
+      return { key, bin, args, stdinData: params.parsed?.combinedPrompt || '', extraEnv: null };
     }
 
     // Antigravity (`agy --input-format stream-json --output-format stream-json`)
@@ -1080,13 +1117,18 @@ export function createWarmPool({
       : params;
 
     try {
-      if (provider === 'opencode') {
-        return await runOpenCodeWarm(wrappedParams, ttlMs);
+      if (provider === 'opencode' || provider === 'kilo') {
+        return await runOpenCodeLikeWarm(provider, wrappedParams, ttlMs);
       }
       if (provider === 'codex') {
         return await runCodexWarm(wrappedParams, ttlMs);
       }
-      if (provider === 'claudecode' || provider === 'antigravity') {
+      if (
+        provider === 'claudecode' ||
+        provider === 'antigravity' ||
+        provider === 'mistral' ||
+        provider === 'cursor'
+      ) {
         return await runStandbyWarm(provider, wrappedParams, ttlMs);
       }
       return await runColdFn(params);

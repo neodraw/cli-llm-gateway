@@ -78,7 +78,7 @@ export default Object.freeze({
   settingsFallbackHint: "If the primary provider fails, redirect the request to backup providers in order",
   settingsFallbackSlotLabel: "Fallback provider",
   settingsWarmPoolLabel: "Warm worker pool",
-  settingsWarmPoolHint: "Keep CLI workers warm (OpenCode, Codex, Claude Code, Antigravity) to cut cold-start latency. Auto-cools on idle and falls back safely on error.",
+  settingsWarmPoolHint: "3–5× faster responses by keeping CLI workers warm (OpenCode, Kilo Code, Codex, Claude Code, Antigravity, Mistral Vibe, Cursor) with automatic idle cooldown and fail-safe fallback. Can be turned off for conservative cold-spawn mode, though keeping it enabled is recommended.",
   settingsWarmPoolTtl: "Idle timeout",
   settingsWarmPoolCooldown: "Cool down",
   settingsWarmPoolActive: "Warm",
@@ -126,4 +126,9 @@ export default Object.freeze({
   settingsCorsAdd: "Add",
   settingsCorsPlaceholder: "http://192.168.1.50:8789",
   settingsCorsEmpty: "No external browser origins approved",
+  providerWarmTitle: "Warm worker active",
+  settingsGroupInterface: "Interface",
+  settingsGroupProviders: "Providers",
+  settingsGroupSecurity: "Security",
+  settingsGroupControl: "Control",
 });

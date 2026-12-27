@@ -311,11 +311,14 @@ export const WARM_POOL_SUPPORTED_PROVIDERS = Object.freeze([
   'codex',
   'claudecode',
   'antigravity',
+  'kilo',
+  'mistral',
+  'cursor',
 ]);
 
 export function normalizeWarmPoolConfig(raw = {}) {
   const src = raw && typeof raw === 'object' ? raw : {};
-  const enabled = Boolean(src.enabled);
+  const enabled = src.enabled !== false;
   const rawTtl = Number(src.ttlMs);
   const ttlMs =
     Number.isFinite(rawTtl) && rawTtl > 0

@@ -28,7 +28,10 @@ function makeNodeSpawn(scriptMap) {
 // ---------------------------------------------------------------------------
 test('[WP-01] warmPool config normalizes TTL bounds and disabled pool bypasses warm drivers completely', async () => {
   const def = normalizeGatewayConfig({});
-  assert.deepEqual(def.warmPool, { enabled: false, ttlMs: 300_000 });
+  assert.deepEqual(def.warmPool, { enabled: true, ttlMs: 300_000 });
+
+  const explicitOff = normalizeGatewayConfig({ warmPool: { enabled: false } });
+  assert.deepEqual(explicitOff.warmPool, { enabled: false, ttlMs: 300_000 });
 
   const clampedLow = normalizeGatewayConfig({ warmPool: { enabled: true, ttlMs: 500 } });
   assert.equal(clampedLow.warmPool.enabled, true);
@@ -477,9 +480,9 @@ process.stdin.setEncoding('utf8');
 process.stdin.on('data', (c) => (input += c));
 process.stdin.on('end', () => {
   const parsed = JSON.parse(input.trim());
-  const text = parsed?.message?.content?.[0]?.text || '';
-  process.stdout.write(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'agy-warm: ' + text }] } }) + '\\n');
-  process.stdout.write(JSON.stringify({ type: 'result', result: 'agy-warm: ' + text }) + '\\n');
+  const text = typeof parsed?.message?.content === 'string' ? parsed.message.content : parsed?.message?.content?.[0]?.text || '';
+  process.stdout.write(JSON.stringify({ event: 'step_update', step_update: { step_type: 'agent_response', text_delta: 'agy-warm: ' + text } }) + '\\n');
+  process.stdout.write(JSON.stringify({ event: 'result', result: { response: 'agy-warm: ' + text } }) + '\\n');
   process.exit(0);
 });
 `,
@@ -669,37 +672,18 @@ test('[WP-07] HTTP server exposes warmPool status in /health, persists config, a
     }),
   });
 
-  // Initially disabled -> /health reports warmPool.enabled=false and chat goes cold.
+  // Enabled by default -> /health reports warmPool.enabled=true and chat routes through warmPool.
   const h1 = await invokeHandler(handler, { method: 'GET', url: '/health' });
   assert.equal(h1.status, 200);
-  assert.equal(h1.json().warmPool.enabled, false);
+  assert.equal(h1.json().warmPool.enabled, true);
 
   const c1 = await invokeHandler(handler, {
     method: 'POST',
     url: '/v1/chat/completions',
-    body: { model: 'opencode/test', messages: [{ role: 'user', content: 'hi' }] },
-  });
-  assert.equal(c1.status, 200);
-  assert.equal(c1.json().choices[0].message.content, 'cold-http:hi');
-  assert.equal(warmRunCalls, 0);
-
-  // Enable warmPool via POST /v1/config -> chat routes through warmPool.
-  const cfgRes = await invokeHandler(handler, {
-    method: 'POST',
-    url: '/v1/config',
-    body: { warmPool: { enabled: true, ttlMs: 900_000 } },
-  });
-  assert.equal(cfgRes.status, 200);
-  assert.equal(cfgRes.json().config.warmPool.enabled, true);
-  assert.equal(cfgRes.json().config.warmPool.ttlMs, 900_000);
-
-  const c2 = await invokeHandler(handler, {
-    method: 'POST',
-    url: '/v1/chat/completions',
     body: { model: 'opencode/test', messages: [{ role: 'user', content: 'fast' }] },
   });
-  assert.equal(c2.status, 200);
-  assert.equal(c2.json().choices[0].message.content, 'warm-http:fast');
+  assert.equal(c1.status, 200);
+  assert.equal(c1.json().choices[0].message.content, 'warm-http:fast');
   assert.equal(warmRunCalls, 1);
 
   // Cooldown endpoint clears active workers.
@@ -708,4 +692,238 @@ test('[WP-07] HTTP server exposes warmPool status in /health, persists config, a
   assert.equal(cdRes.json().ok, true);
   assert.equal(cdRes.json().warmPool.active.length, 0);
   assert.ok(cooldownCalls >= 1);
+
+  // Explicitly disable warmPool via POST /v1/config -> chat falls back to cold path.
+  const cfgRes = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/config',
+    body: { warmPool: { enabled: false, ttlMs: 900_000 } },
+  });
+  assert.equal(cfgRes.status, 200);
+  assert.equal(cfgRes.json().config.warmPool.enabled, false);
+  assert.equal(cfgRes.json().config.warmPool.ttlMs, 900_000);
+
+  const c2 = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/chat/completions',
+    body: { model: 'opencode/test', messages: [{ role: 'user', content: 'hi' }] },
+  });
+  assert.equal(c2.status, 200);
+  assert.equal(c2.json().choices[0].message.content, 'cold-http:hi');
+  assert.equal(warmRunCalls, 1);
+});
+
+// ---------------------------------------------------------------------------
+// 8. Kilo Code (`kilo serve` HTTP API) & Mistral Vibe (`vibe` Pre-warmed Standby)
+// ---------------------------------------------------------------------------
+test('[WP-08] kilo serve reuses persistent HTTP daemon and mistral vibe reuses pre-warmed stdin standby', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'wp-km-'));
+  try {
+    const mockKilo = await createMockBin(
+      tmpDir,
+      'mock-kilo',
+      `
+import fs from 'node:fs';
+import path from 'node:path';
+const stateDir = ${JSON.stringify(tmpDir)};
+const args = process.argv.slice(2);
+if (args[0] === 'serve') {
+  const port = Number(args[args.indexOf('--port') + 1]);
+  fs.writeFileSync(path.join(stateDir, 'kilo-' + port + '.json'), JSON.stringify({ pid: process.pid, port }), 'utf8');
+  process.stdout.write('kilo server listening on http://127.0.0.1:' + port + '\\n');
+  const t = setInterval(() => {}, 1000);
+  process.on('SIGTERM', () => { clearInterval(t); process.exit(0); });
+}
+`,
+    );
+
+    const mockVibe = await createMockBin(
+      tmpDir,
+      'mock-vibe',
+      `
+let input = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (c) => (input += c));
+process.stdin.on('end', () => {
+  process.stdout.write(JSON.stringify({ type: 'message', role: 'assistant', content: 'vibe(' + process.pid + '): ' + input.trim() }) + '\\n');
+  process.exit(0);
+});
+`,
+    );
+
+    let sesSeq = 0;
+    const mockFetch = async (url, opts = {}) => {
+      const u = new URL(url);
+      const data = JSON.parse(await fs.readFile(path.join(tmpDir, `kilo-${u.port}.json`), 'utf8'));
+      process.kill(data.pid, 0);
+      if (u.pathname === '/session' && opts.method === 'POST') {
+        sesSeq += 1;
+        return { ok: true, status: 200, json: async () => ({ id: `kses_${sesSeq}` }) };
+      }
+      if (opts.method === 'DELETE') {
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      if (u.pathname.endsWith('/message') && opts.method === 'POST') {
+        const body = JSON.parse(opts.body || '{}');
+        const prompt = body.parts?.[0]?.text || '';
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            info: { providerID: 'kilo', modelID: 'kilo-auto/free', tokens: { input: 4, output: 2, total: 6 } },
+            parts: [{ type: 'text', text: `kilo(${data.pid}): ${prompt}` }],
+          }),
+        };
+      }
+      return { ok: false, status: 404, text: async () => 'not found' };
+    };
+
+    const pool = createWarmPool({
+      spawnFn: makeNodeSpawn({ 'mock-kilo': mockKilo, 'mock-vibe': mockVibe }),
+      fetchFn: mockFetch,
+      runColdFn: async (params) => ({
+        content: `cold-${params.provider}: ${params.parsed.combinedPrompt}`,
+        usage: null,
+        model: params.model || 'default',
+        telemetry: null,
+      }),
+      serveReadyTimeoutMs: 5000,
+    });
+
+    try {
+      // Kilo: 1st request starts daemon, 2nd hits same PID.
+      const k1 = await pool.run(
+        {
+          provider: 'kilo',
+          binPath: 'mock-kilo',
+          parsed: parseMessages({ messages: [{ role: 'user', content: 'ping' }] }),
+          model: 'kilo/kilo-auto/free',
+          toolMode: 'pure',
+          extendedPath: process.env.PATH,
+          timeoutMs: 5000,
+        },
+        { enabled: true, ttlMs: 60_000 },
+      );
+      const k2 = await pool.run(
+        {
+          provider: 'kilo',
+          binPath: 'mock-kilo',
+          parsed: parseMessages({ messages: [{ role: 'user', content: 'pong' }] }),
+          model: 'kilo/kilo-auto/free',
+          toolMode: 'pure',
+          extendedPath: process.env.PATH,
+          timeoutMs: 5000,
+        },
+        { enabled: true, ttlMs: 60_000 },
+      );
+      const kpid = k1.content.match(/kilo\((\d+)\)/)[1];
+      assert.equal(k2.content, `kilo(${kpid}): pong`);
+
+      // Mistral Vibe: 1st request runs cold + pre-warms standby; 2nd claims warm standby with streaming.
+      const m1 = await pool.run(
+        {
+          provider: 'mistral',
+          binPath: 'mock-vibe',
+          parsed: parseMessages({ messages: [{ role: 'user', content: 'one' }], stream: true }),
+          model: 'mistral-5-0-nano',
+          toolMode: 'pure',
+          streaming: true,
+          extendedPath: process.env.PATH,
+          timeoutMs: 5000,
+        },
+        { enabled: true, ttlMs: 60_000 },
+      );
+      assert.equal(m1.content, 'cold-mistral: one');
+
+      await new Promise((r) => setTimeout(r, 80));
+      const deltas = [];
+      const m2 = await pool.run(
+        {
+          provider: 'mistral',
+          binPath: 'mock-vibe',
+          parsed: parseMessages({ messages: [{ role: 'user', content: 'two' }], stream: true }),
+          model: 'mistral-5-0-nano',
+          toolMode: 'pure',
+          streaming: true,
+          extendedPath: process.env.PATH,
+          timeoutMs: 5000,
+          onDelta: (d) => deltas.push(d),
+        },
+        { enabled: true, ttlMs: 60_000 },
+      );
+      assert.match(m2.content, /^vibe\(\d+\): two$/);
+      assert.equal(deltas.join(''), m2.content);
+      assert.equal(pool.status().stats.hits, 2);
+      assert.equal(pool.status().stats.fallbacks, 0);
+
+      // Cursor: 1st request runs cold + pre-warms standby; 2nd claims warm standby with streaming.
+      const mockCursor = await createMockBin(
+        tmpDir,
+        'mock-cursor',
+        `
+let input = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (c) => (input += c));
+process.stdin.on('end', () => {
+  const txt = 'cursor(' + process.pid + '): ' + input.trim();
+  process.stdout.write(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: txt }] } }) + '\\n');
+  process.stdout.write(JSON.stringify({ type: 'result', result: txt }) + '\\n');
+  process.exit(0);
+});
+`,
+      );
+      const cursorPool = createWarmPool({
+        spawnFn: makeNodeSpawn({ 'mock-cursor': mockCursor }),
+        runColdFn: async (params) => ({
+          content: `cold-cursor: ${params.parsed.combinedPrompt}`,
+          usage: null,
+          model: params.model || 'auto',
+          telemetry: null,
+        }),
+      });
+      try {
+        const cr1 = await cursorPool.run(
+          {
+            provider: 'cursor',
+            binPath: 'mock-cursor',
+            parsed: parseMessages({ messages: [{ role: 'user', content: 'first' }], stream: true }),
+            model: 'auto',
+            toolMode: 'pure',
+            streaming: true,
+            extendedPath: process.env.PATH,
+            timeoutMs: 5000,
+          },
+          { enabled: true, ttlMs: 60_000 },
+        );
+        assert.equal(cr1.content, 'cold-cursor: first');
+        await new Promise((r) => setTimeout(r, 80));
+
+        const crDeltas = [];
+        const cr2 = await cursorPool.run(
+          {
+            provider: 'cursor',
+            binPath: 'mock-cursor',
+            parsed: parseMessages({ messages: [{ role: 'user', content: 'second' }], stream: true }),
+            model: 'auto',
+            toolMode: 'pure',
+            streaming: true,
+            extendedPath: process.env.PATH,
+            timeoutMs: 5000,
+            onDelta: (d) => crDeltas.push(d),
+          },
+          { enabled: true, ttlMs: 60_000 },
+        );
+        assert.match(cr2.content, /^cursor\(\d+\): second$/);
+        assert.equal(crDeltas.join(''), cr2.content);
+        assert.equal(cursorPool.status().stats.hits, 1);
+        assert.equal(cursorPool.status().stats.fallbacks, 0);
+      } finally {
+        await cursorPool.shutdown();
+      }
+    } finally {
+      await pool.shutdown();
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
 });
