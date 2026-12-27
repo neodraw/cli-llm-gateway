@@ -1,0 +1,248 @@
+// Pure OpenAI message parsing and CLI invocation command builders.
+
+import { CLI_PROVIDERS } from './presets.mjs';
+import {
+  extractReasoningFromModelId,
+  normalizeReasoningEffort,
+  normalizeToolMode,
+} from './routingPure.mjs';
+
+/**
+ * Parses OpenAI `messages` preserving multi-turn dialogue (system / user / assistant)
+ * and extracting inline base64 images (`image_url`).
+ */
+export function parseMessages(body = {}) {
+  const systemParts = [];
+  const turns = [];
+  const images = [];
+
+  for (const msg of Array.isArray(body.messages) ? body.messages : []) {
+    const role = String(msg?.role || 'user').toLowerCase();
+    const content = msg?.content;
+    const textChunks = [];
+
+    if (typeof content === 'string') {
+      if (content.trim()) textChunks.push(content);
+    } else if (Array.isArray(content)) {
+      for (const part of content) {
+        if (part?.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
+          textChunks.push(part.text);
+        } else if (part?.type === 'image_url') {
+          const url = typeof part.image_url === 'string' ? part.image_url : part.image_url?.url || '';
+          const m = url.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/);
+          if (m) {
+            const mime = m[1].toLowerCase();
+            const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
+            images.push({ mime, ext, base64: m[2].replace(/\s+/g, '') });
+          }
+        }
+      }
+    }
+
+    const joined = textChunks.join('\n').trim();
+    if (!joined) continue;
+
+    if (role === 'system' || role === 'developer') {
+      systemParts.push(joined);
+    } else {
+      turns.push({ role: role === 'assistant' ? 'assistant' : 'user', text: joined });
+    }
+  }
+
+  const systemPrompt = systemParts.join('\n\n').trim();
+  let conversationPrompt = '';
+
+  if (turns.length === 0) {
+    conversationPrompt = 'Continue.';
+  } else if (turns.length === 1 && turns[0].role === 'user') {
+    conversationPrompt = turns[0].text;
+  } else {
+    const transcript = turns
+      .map((t) => `${t.role === 'assistant' ? 'Assistant' : 'User'}:\n${t.text}`)
+      .join('\n\n');
+    conversationPrompt = `${transcript}\n\nRespond as Assistant to the latest User message above. Output only the reply text.`;
+  }
+
+  const combinedPrompt = systemPrompt
+    ? `${systemPrompt}\n\n---\n${conversationPrompt}`
+    : conversationPrompt;
+
+  const { model: cleanRawModel, reasoningEffort: modelReasoning } = extractReasoningFromModelId(body.model);
+  const bodyReasoning = normalizeReasoningEffort(
+    body.reasoning_effort ?? (typeof body.reasoning === 'string' ? body.reasoning : body.reasoning?.effort),
+  );
+  const reasoningEffort = modelReasoning || bodyReasoning;
+
+  return {
+    systemPrompt,
+    conversationPrompt,
+    combinedPrompt,
+    images,
+    stream: Boolean(body.stream),
+    rawModel: cleanRawModel,
+    reasoningEffort,
+  };
+}
+
+function mapReasoningForProvider(provider, reasoningEffort) {
+  const level = normalizeReasoningEffort(reasoningEffort);
+  if (!level) return '';
+  if (provider === 'mistral') {
+    return level === 'minimal' ? 'low' : level;
+  }
+  if (provider === 'claudecode') {
+    if (level === 'off') return '';
+    if (level === 'minimal') return 'low';
+    if (level === 'xhigh') return 'max';
+    return level;
+  }
+  if (provider === 'kiro') {
+    if (level === 'off') return '';
+    if (level === 'minimal') return 'low';
+    return level;
+  }
+  if (provider === 'codex') {
+    if (level === 'off') return 'minimal';
+    if (level === 'max') return 'xhigh';
+    return level;
+  }
+  if (provider === 'opencode') {
+    if (level === 'off') return '';
+    if (level === 'xhigh') return 'max';
+    return level;
+  }
+  // Antigravity encodes reasoning effort directly in the model ID (e.g. gemini-4-hydrogen-medium).
+  return '';
+}
+
+/**
+ * Builds isolated environment variables for OpenCode according to toolMode and allowUserConfigs.
+ */
+export function buildOpenCodeEnv({ toolMode = 'pure', allowUserConfigs = false, globalMcpNames = [] } = {}) {
+  const mode = normalizeToolMode(toolMode);
+  const env = {};
+  const configObj = {
+    permission:
+      mode === 'safe-web'
+        ? { '*': 'deny', webfetch: 'allow', websearch: 'allow' }
+        : { '*': 'deny' },
+  };
+  if (!allowUserConfigs) {
+    env.OPENCODE_DISABLE_CLAUDE_CODE = '1';
+    if (Array.isArray(globalMcpNames) && globalMcpNames.length > 0) {
+      configObj.mcp = Object.fromEntries(globalMcpNames.map((k) => [k, { enabled: false }]));
+    }
+  }
+  env.OPENCODE_CONFIG_CONTENT = JSON.stringify(configObj);
+  return env;
+}
+
+/**
+ * Builds the CLI command invocation spec for a given provider.
+ * Defaults to `pure` mode (no tools) and isolated user configs; `safe-web` enables read-only web search/fetch only.
+ */
+export function buildInvocation(
+  provider,
+  parsed,
+  {
+    binOverride = null,
+    model = null,
+    imagePaths = [],
+    codexOutFile = null,
+    reasoningEffort = '',
+    toolMode = 'pure',
+    allowUserConfigs = false,
+    streaming = Boolean(parsed?.stream),
+  } = {},
+) {
+  const spec = CLI_PROVIDERS[provider];
+  if (!spec) throw new Error(`Unsupported CLI provider: ${provider}`);
+  const bin = binOverride || spec.bin;
+  const mappedReasoning = mapReasoningForProvider(provider, reasoningEffort || parsed?.reasoningEffort);
+  const mode = normalizeToolMode(toolMode);
+
+  if (provider === 'claudecode') {
+    const args = ['-p', '--no-session-persistence'];
+    if (mode === 'safe-web') {
+      args.push('--tools', 'WebSearch,WebFetch', '--allowedTools', 'WebSearch,WebFetch');
+    } else {
+      args.push('--tools', '');
+    }
+    args.push(
+      '--system-prompt',
+      parsed.systemPrompt || 'You are a helpful assistant.',
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+      '--verbose',
+    );
+    if (model) args.push('--model', model);
+    if (mappedReasoning) args.push('--effort', mappedReasoning);
+    const content = [
+      ...parsed.images.map((img) => ({
+        type: 'image',
+        source: { type: 'base64', media_type: img.mime, data: img.base64 },
+      })),
+      { type: 'text', text: parsed.conversationPrompt },
+    ];
+    const stdinData = `${JSON.stringify({ type: 'user', message: { role: 'user', content } })}\n`;
+    return { bin, args, stdinData };
+  }
+
+  if (provider === 'codex') {
+    const args = [
+      'exec',
+      '--json',
+      '--skip-git-repo-check',
+      '--sandbox',
+      'read-only',
+      '--ephemeral',
+      '--no-subagents',
+      '--web-search',
+      mode === 'safe-web' ? 'live' : 'disabled',
+    ];
+    if (!allowUserConfigs) args.push('--ignore-user-config');
+    if (model) args.push('--model', model);
+    if (mappedReasoning) args.push('-c', `model_reasoning_effort=${mappedReasoning}`);
+    for (const p of imagePaths) args.push('--image', p);
+    if (codexOutFile) args.push('--output-last-message', codexOutFile);
+    args.push('-');
+    return { bin, args, stdinData: parsed.combinedPrompt };
+  }
+
+  if (provider === 'antigravity') {
+    const imgHint =
+      imagePaths.length > 0 ? `\n\nAttached image files:\n${imagePaths.map((p) => `- ${p}`).join('\n')}` : '';
+    const args = ['-p', `${parsed.combinedPrompt}${imgHint}`, '--output-format', streaming ? 'stream-json' : 'json'];
+    if (model) args.push('--model', model);
+    return { bin, args };
+  }
+
+  if (provider === 'mistral') {
+    const args = ['-p', parsed.combinedPrompt, '--output', streaming ? 'streaming' : 'json'];
+    if (mode === 'pure') args.push('--max-turns', '1');
+    if (model) args.push('--model', model);
+    if (mappedReasoning) args.push('--thinking', mappedReasoning);
+    return { bin, args };
+  }
+
+  if (provider === 'kiro') {
+    const trustTools = mode === 'safe-web' ? '--trust-tools=web_search,web_fetch' : '--trust-tools=';
+    const args = ['chat', '--no-interactive', trustTools];
+    if (model) args.push('--model', model);
+    if (mappedReasoning) args.push('--effort', mappedReasoning);
+    args.push(parsed.combinedPrompt);
+    return { bin, args };
+  }
+
+  // Default: opencode
+  const args = ['run', '--format', 'json'];
+  if (model) {
+    const ocModel = mappedReasoning && !model.includes('#') ? `${model}#${mappedReasoning}` : model;
+    args.push('--model', ocModel);
+  }
+  for (const p of imagePaths) args.push('--file', p);
+  args.push(parsed.combinedPrompt);
+  return { bin, args };
+}

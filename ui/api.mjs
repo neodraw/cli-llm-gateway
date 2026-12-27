@@ -1,0 +1,279 @@
+// Dashboard API client, health polling, config mutations, and server admin actions.
+
+import { LANG_OPTIONS, t } from './i18n.mjs';
+
+export function createGatewayApi({ state, render, showToast, saveUiState, saveStoredApiKey, uiStoreKey }) {
+  function apiFetch(url, options = {}) {
+    const headers = new Headers(options.headers || {});
+    if (state.apiKey) {
+      headers.set('Authorization', `Bearer ${state.apiKey}`);
+    }
+    return fetch(url, { ...options, headers });
+  }
+
+  async function pollHealth() {
+    try {
+      const res = await fetch('/health', { cache: 'no-store' });
+      if (!res.ok) throw new Error('unhealthy');
+      const json = await res.json();
+      const changed = !state.online || state.paused !== Boolean(json.paused);
+      state.online = true;
+      state.paused = Boolean(json.paused);
+      if (changed) render();
+    } catch {
+      if (state.online) {
+        state.online = false;
+        render();
+      }
+    }
+  }
+
+  async function fetchAll({ refresh = false } = {}) {
+    state.refreshing = true;
+    render();
+
+    const qRefresh = refresh ? '?refresh=1' : '';
+    try {
+      const healthRaw = await fetch(`/health${qRefresh}`, { cache: 'no-store' });
+      const healthRes = await healthRaw.json();
+      state.online = Boolean(healthRes?.ok);
+      state.paused = Boolean(healthRes?.paused);
+
+      const cfgRaw = await apiFetch('/v1/config');
+      if (cfgRaw.status === 401) {
+        state.authLocked = true;
+        return;
+      }
+      const cfgRes = await cfgRaw.json();
+      state.authLocked = false;
+      state.apiKeyFromEnv = Boolean(cfgRes?.apiKeyFromEnv);
+
+      const [cliRes, presetsRes, statsRes, modelsRes, autoRes] = await Promise.all([
+        apiFetch(`/v1/cli${qRefresh}`).then((r) => r.json()),
+        apiFetch(`/v1/presets${qRefresh}`).then((r) => r.json()),
+        apiFetch('/v1/stats').then((r) => r.json()),
+        apiFetch('/v1/models').then((r) => r.json()),
+        apiFetch('/v1/admin/autostart').then((r) => r.json()).catch(() => ({ supported: false, enabled: false })),
+      ]);
+
+      state.providers = Array.isArray(cliRes?.providers) ? cliRes.providers : [];
+      state.presets = Array.isArray(presetsRes?.presets) ? presetsRes.presets : [];
+      if (cfgRes?.config) {
+        state.config = cfgRes.config;
+        if (cfgRes.config.apiKey && !state.apiKey) {
+          state.apiKey = cfgRes.config.apiKey;
+          saveStoredApiKey(state.apiKey);
+        }
+        if (!localStorage.getItem(uiStoreKey) && LANG_OPTIONS.some((o) => o.code === cfgRes.config.lang)) {
+          state.lang = cfgRes.config.lang;
+        }
+      }
+      state.stats = statsRes || null;
+      state.autostart = { supported: Boolean(autoRes?.supported), enabled: Boolean(autoRes?.enabled) };
+      if (Array.isArray(modelsRes?.data)) {
+        const liveFromAll = modelsRes.data.filter((m) => m.source === 'live');
+        if (liveFromAll.length > 0) state.liveModels = liveFromAll;
+      }
+
+      const allIds = state.providers.map((p) => p.id);
+      if (state.expandedProvider && !allIds.includes(state.expandedProvider)) {
+        state.expandedProvider = null;
+      }
+    } catch {
+      state.online = false;
+      showToast(t(state.lang, 'errorLoad'), true);
+    } finally {
+      state.refreshing = false;
+      render();
+    }
+  }
+
+  async function fetchProviderLiveModels(providerId) {
+    if (!providerId || state.fetchingModelsProvider) return;
+    state.fetchingModelsProvider = providerId;
+    render();
+    try {
+      const res = await apiFetch(`/v1/${encodeURIComponent(providerId)}/models?live=1&refresh=1`);
+      const json = await res.json();
+      if (!res.ok) throw new Error('fetch_models_failed');
+      const fetched = Array.isArray(json?.data) ? json.data.filter((m) => m.source === 'live') : [];
+      state.liveModels = [
+        ...state.liveModels.filter((m) => m.owned_by !== providerId),
+        ...fetched,
+      ];
+      state.expandedModelGroups.add(providerId);
+      showToast(t(state.lang, 'liveLoadedToast'));
+    } catch {
+      showToast(t(state.lang, 'errorLoad'), true);
+    } finally {
+      state.fetchingModelsProvider = null;
+      render();
+    }
+  }
+
+  async function saveProviderConfig(providerId, patch) {
+    state.savingProvider = providerId;
+    render();
+    try {
+      const res = await apiFetch('/v1/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ providers: { [providerId]: patch } }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error(json?.error?.message || 'save_failed');
+      state.config = json.config;
+      showToast(t(state.lang, 'savedToast'));
+    } catch {
+      showToast(t(state.lang, 'errorSave'), true);
+    } finally {
+      state.savingProvider = null;
+      render();
+    }
+  }
+
+  async function saveApiKey(nextKey) {
+    state.savingApiKey = true;
+    render();
+    const cleanKey = String(nextKey || '').trim();
+    try {
+      const res = await apiFetch('/v1/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apiKey: cleanKey }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error(json?.error?.message || 'save_failed');
+      state.config = json.config;
+      state.apiKey = cleanKey;
+      saveStoredApiKey(cleanKey);
+      showToast(t(state.lang, 'savedToast'));
+    } catch {
+      showToast(t(state.lang, 'errorSave'), true);
+    } finally {
+      state.savingApiKey = false;
+      render();
+    }
+  }
+
+  async function unlockDashboardWithKey(candidateKey) {
+    const clean = String(candidateKey || '').trim();
+    if (!clean) return;
+    state.apiKey = clean;
+    saveStoredApiKey(clean);
+    await fetchAll({ refresh: true });
+    if (state.authLocked) {
+      state.apiKey = '';
+      saveStoredApiKey('');
+      showToast(t(state.lang, 'authInvalidToast'), true);
+    }
+  }
+
+  async function togglePause() {
+    try {
+      const res = await apiFetch('/v1/admin/pause', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paused: !state.paused }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error('pause_failed');
+      state.paused = Boolean(json.paused);
+      render();
+      showToast(t(state.lang, state.paused ? 'pausedToast' : 'resumedToast'));
+    } catch {
+      showToast(t(state.lang, 'errorSave'), true);
+    }
+  }
+
+  async function triggerRestart() {
+    showToast(t(state.lang, 'restartingToast'));
+    try {
+      await apiFetch('/v1/admin/restart', { method: 'POST' });
+    } catch {
+      // Connection may close immediately as the process exits.
+    }
+    setTimeout(async () => {
+      await fetchAll({ refresh: true });
+      if (state.online) showToast(t(state.lang, 'restartedToast'));
+    }, 1100);
+  }
+
+  async function toggleAutostart(enabled) {
+    state.autostartBusy = true;
+    render();
+    try {
+      const res = await apiFetch('/v1/admin/autostart', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error('autostart_failed');
+      state.autostart = { supported: Boolean(json.supported), enabled: Boolean(json.enabled) };
+      showToast(t(state.lang, state.autostart.enabled ? 'autostartOnToast' : 'autostartOffToast'));
+    } catch {
+      showToast(t(state.lang, 'errorSave'), true);
+    } finally {
+      state.autostartBusy = false;
+      render();
+    }
+  }
+
+  async function setLang(nextLang) {
+    if (!LANG_OPTIONS.some((o) => o.code === nextLang)) return;
+    state.lang = nextLang;
+    document.documentElement.lang = state.lang;
+    saveUiState({ lang: state.lang });
+    render();
+    apiFetch('/v1/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lang: state.lang }),
+    }).catch(() => {});
+  }
+
+  async function saveFallbackConfig(patch) {
+    const prev = state.config?.fallback || { enabled: false, chain: ['', '', ''] };
+    const prevChain = Array.isArray(prev.chain) ? prev.chain : ['', '', ''];
+    const nextFallback = {
+      enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : Boolean(prev.enabled),
+      chain: Array.isArray(patch.chain)
+        ? [0, 1, 2].map((i) => String(patch.chain[i] || ''))
+        : [0, 1, 2].map((i) => String(prevChain[i] || '')),
+    };
+    state.config = { ...state.config, fallback: nextFallback };
+    render();
+    try {
+      const res = await apiFetch('/v1/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fallback: nextFallback }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error('save_failed');
+      if (json.config) state.config = json.config;
+      render();
+      showToast(t(state.lang, 'savedToast'));
+    } catch {
+      state.config = { ...state.config, fallback: prev };
+      render();
+      showToast(t(state.lang, 'errorSave'), true);
+    }
+  }
+
+  return {
+    apiFetch,
+    pollHealth,
+    fetchAll,
+    fetchProviderLiveModels,
+    saveProviderConfig,
+    saveApiKey,
+    unlockDashboardWithKey,
+    togglePause,
+    triggerRestart,
+    toggleAutostart,
+    setLang,
+    saveFallbackConfig,
+  };
+}

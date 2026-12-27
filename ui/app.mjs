@@ -1,11 +1,18 @@
-// Dashboard coordinator: state, API calls, auto-health polling, and DOM event delegation.
+// Dashboard coordinator: state, rendering shell, and DOM event delegation.
 
 import { LANG_OPTIONS, detectBrowserLang, t } from './i18n.mjs';
 import { renderProvidersTab } from './renderProviders.mjs';
 import { renderModelsTab } from './renderModels.mjs';
-import { renderTestTab, resolveTestEffectiveModel } from './renderTest.mjs';
+import { renderTestTab } from './renderTest.mjs';
 import { renderStatsTab } from './renderStats.mjs';
 import { renderSettingsTab } from './renderSettings.mjs';
+import {
+  buildCopyableModelsByProvider,
+  buildTestBaseModelGroups,
+  getProviderModelOptions,
+} from './modelCatalog.mjs';
+import { createGatewayApi } from './api.mjs';
+import { createTestChatRunner } from './testChat.mjs';
 
 const UI_STORE_KEY = 'cli_llm_gateway_ui_v1';
 const API_KEY_STORE_KEY = 'cli_llm_gateway_api_key_v1';
@@ -76,6 +83,17 @@ function ico(name, size = 16) {
   return `<svg width="${size}" height="${size}" aria-hidden="true"><use href="#ico-${name}"/></svg>`;
 }
 
+function generateGatewayApiKey() {
+  const bytes = new Uint8Array(18);
+  if (window.crypto?.getRandomValues) {
+    window.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `gw-${hex}`;
+}
+
 const persisted = loadUiState();
 const state = {
   tab: persisted.tab,
@@ -134,572 +152,6 @@ function showToast(text, isError = false) {
   }, 1800);
 }
 
-async function pollHealth() {
-  try {
-    const res = await fetch('/health', { cache: 'no-store' });
-    if (!res.ok) throw new Error('unhealthy');
-    const json = await res.json();
-    const changed = !state.online || state.paused !== Boolean(json.paused);
-    state.online = true;
-    state.paused = Boolean(json.paused);
-    if (changed) render();
-  } catch {
-    if (state.online) {
-      state.online = false;
-      render();
-    }
-  }
-}
-
-function apiFetch(url, options = {}) {
-  const headers = new Headers(options.headers || {});
-  if (state.apiKey) {
-    headers.set('Authorization', `Bearer ${state.apiKey}`);
-  }
-  return fetch(url, { ...options, headers });
-}
-
-function generateGatewayApiKey() {
-  const bytes = new Uint8Array(18);
-  if (window.crypto?.getRandomValues) {
-    window.crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
-  }
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  return `gw-${hex}`;
-}
-
-async function fetchAll({ refresh = false } = {}) {
-  state.refreshing = true;
-  render();
-
-  const qRefresh = refresh ? '?refresh=1' : '';
-  try {
-    const healthRaw = await fetch(`/health${qRefresh}`, { cache: 'no-store' });
-    const healthRes = await healthRaw.json();
-    state.online = Boolean(healthRes?.ok);
-    state.paused = Boolean(healthRes?.paused);
-
-    const cfgRaw = await apiFetch('/v1/config');
-    if (cfgRaw.status === 401) {
-      state.authLocked = true;
-      return;
-    }
-    const cfgRes = await cfgRaw.json();
-    state.authLocked = false;
-    state.apiKeyFromEnv = Boolean(cfgRes?.apiKeyFromEnv);
-
-    const [cliRes, presetsRes, statsRes, modelsRes, autoRes] = await Promise.all([
-      apiFetch(`/v1/cli${qRefresh}`).then((r) => r.json()),
-      apiFetch(`/v1/presets${qRefresh}`).then((r) => r.json()),
-      apiFetch('/v1/stats').then((r) => r.json()),
-      apiFetch('/v1/models').then((r) => r.json()),
-      apiFetch('/v1/admin/autostart').then((r) => r.json()).catch(() => ({ supported: false, enabled: false })),
-    ]);
-
-    state.providers = Array.isArray(cliRes?.providers) ? cliRes.providers : [];
-    state.presets = Array.isArray(presetsRes?.presets) ? presetsRes.presets : [];
-    if (cfgRes?.config) {
-      state.config = cfgRes.config;
-      if (cfgRes.config.apiKey && !state.apiKey) {
-        state.apiKey = cfgRes.config.apiKey;
-        saveStoredApiKey(state.apiKey);
-      }
-      if (!localStorage.getItem(UI_STORE_KEY) && LANG_OPTIONS.some((o) => o.code === cfgRes.config.lang)) {
-        state.lang = cfgRes.config.lang;
-      }
-    }
-    state.stats = statsRes || null;
-    state.autostart = { supported: Boolean(autoRes?.supported), enabled: Boolean(autoRes?.enabled) };
-    if (Array.isArray(modelsRes?.data)) {
-      const liveFromAll = modelsRes.data.filter((m) => m.source === 'live');
-      if (liveFromAll.length > 0) state.liveModels = liveFromAll;
-    }
-
-    const allIds = state.providers.map((p) => p.id);
-    if (state.expandedProvider && !allIds.includes(state.expandedProvider)) {
-      state.expandedProvider = null;
-    }
-  } catch {
-    state.online = false;
-    showToast(t(state.lang, 'errorLoad'), true);
-  } finally {
-    state.refreshing = false;
-    render();
-  }
-}
-
-async function fetchProviderLiveModels(providerId) {
-  if (!providerId || state.fetchingModelsProvider) return;
-  state.fetchingModelsProvider = providerId;
-  render();
-  try {
-    const res = await apiFetch(`/v1/${encodeURIComponent(providerId)}/models?live=1&refresh=1`);
-    const json = await res.json();
-    if (!res.ok) throw new Error('fetch_models_failed');
-    const fetched = Array.isArray(json?.data) ? json.data.filter((m) => m.source === 'live') : [];
-    state.liveModels = [
-      ...state.liveModels.filter((m) => m.owned_by !== providerId),
-      ...fetched,
-    ];
-    state.expandedModelGroups.add(providerId);
-    showToast(t(state.lang, 'liveLoadedToast'));
-  } catch {
-    showToast(t(state.lang, 'errorLoad'), true);
-  } finally {
-    state.fetchingModelsProvider = null;
-    render();
-  }
-}
-
-function stripCanonicalPrefixForProvider(providerId, modelId) {
-  const val = String(modelId || '').trim();
-  if (!val) return '';
-  if (providerId === 'antigravity' && val.startsWith('agy/')) return val.slice(4);
-  if (providerId === 'claudecode' && val.startsWith('claude/')) return val.slice(7);
-  if (providerId !== 'opencode' && val.startsWith(`${providerId}/`)) return val.slice(providerId.length + 1);
-  return val;
-}
-
-/**
- * Single source of truth for all models of a provider across Providers, Models, and Test tabs.
- * Combines curated presets + live-discovered models + saved custom defaultModel, deduplicated by canonical ID.
- */
-function getProviderModels(providerId) {
-  const seenCanonical = new Set();
-  const entries = [];
-
-  const pushEntry = (rawInput, { isPreset = false, isVirtualPreset = false } = {}) => {
-    const rawTrimmed = String(rawInput || '').trim();
-    if (!rawTrimmed) return;
-    const canonical = formatCopyableModelId(providerId, rawTrimmed);
-    if (!canonical || seenCanonical.has(canonical)) return;
-    seenCanonical.add(canonical);
-    entries.push({
-      raw: isVirtualPreset ? '' : stripCanonicalPrefixForProvider(providerId, rawTrimmed),
-      canonical,
-      isPreset,
-    });
-  };
-
-  for (const preset of state.presets) {
-    if (preset.provider !== providerId) continue;
-    if (preset.model) pushEntry(preset.model, { isPreset: true });
-    else pushEntry(preset.id, { isPreset: true, isVirtualPreset: true });
-  }
-
-  for (const lm of state.liveModels) {
-    if (lm.owned_by === providerId && lm.id) pushEntry(lm.id, { isPreset: false });
-  }
-
-  const customDef = state.config?.providers?.[providerId]?.defaultModel;
-  if (customDef) pushEntry(customDef, { isPreset: false });
-
-  return entries;
-}
-
-function getProviderModelOptions(providerId) {
-  const seen = new Set();
-  const list = [];
-  for (const entry of getProviderModels(providerId)) {
-    if (!entry.raw || seen.has(entry.raw)) continue;
-    seen.add(entry.raw);
-    list.push(entry.raw);
-  }
-  return list;
-}
-
-function formatCopyableModelId(providerId, rawModelId) {
-  const raw = String(rawModelId || '').trim();
-  if (!raw) return '';
-  if (raw.startsWith('free:') || raw.startsWith('cheap:') || raw.startsWith('balanced:')) return raw;
-  const prefix = providerId === 'claudecode' ? 'claude' : providerId === 'antigravity' ? 'agy' : providerId;
-  if (raw.toLowerCase().startsWith(`${prefix}/`)) return raw;
-  return `${prefix}/${raw}`;
-}
-
-function getOpenCodeSubgroup(copyId) {
-  if (!copyId.startsWith('opencode/')) {
-    return { id: 'opencode', label: 'opencode' };
-  }
-  const rest = copyId.slice('opencode/'.length);
-  const slashIdx = rest.indexOf('/');
-  if (slashIdx <= 0) {
-    return { id: 'opencode', label: 'opencode' };
-  }
-  const vendor = rest.slice(0, slashIdx);
-  return { id: vendor.toLowerCase(), label: vendor };
-}
-
-function sortOpenCodeSubgroups(subgroups) {
-  const rank = (id) => {
-    if (id === 'opencode') return 0;
-    if (id === 'opencode-go') return 1;
-    if (id === 'openrouter') return 2;
-    return 10;
-  };
-  return subgroups.sort((a, b) => {
-    const diff = rank(a.id) - rank(b.id);
-    return diff !== 0 ? diff : a.label.localeCompare(b.label);
-  });
-}
-
-function isOpenCodeFreeBase(copyId, presetIdsSet) {
-  return presetIdsSet.has(copyId);
-}
-
-function buildCopyableModelsByProvider() {
-  const installed = state.providers.filter((p) => p.installed);
-  const groups = [];
-  const q = state.searchQuery.trim().toLowerCase();
-
-  for (const prov of installed) {
-    const items = [];
-    const presetIdsSet = new Set();
-
-    for (const entry of getProviderModels(prov.id)) {
-      if (entry.isPreset) presetIdsSet.add(entry.canonical);
-      if (q && !entry.canonical.toLowerCase().includes(q) && !prov.label.toLowerCase().includes(q)) continue;
-      items.push(entry.canonical);
-    }
-
-    if (items.length === 0) continue;
-
-    if (prov.id === 'opencode') {
-      const baseItems = [];
-      const map = new Map();
-      for (const id of items) {
-        if (isOpenCodeFreeBase(id, presetIdsSet)) {
-          baseItems.push(id);
-          continue;
-        }
-        const sub = getOpenCodeSubgroup(id);
-        if (!map.has(sub.id)) map.set(sub.id, { id: sub.id, label: sub.label, items: [] });
-        map.get(sub.id).items.push(id);
-      }
-      const subgroups = sortOpenCodeSubgroups([...map.values()]);
-      groups.push({
-        id: prov.id,
-        label: prov.label,
-        supportsLiveModels: Boolean(prov.supportsLiveModels),
-        totalCount: items.length,
-        items,
-        baseItems,
-        subgroups,
-      });
-    } else {
-      groups.push({
-        id: prov.id,
-        label: prov.label,
-        supportsLiveModels: Boolean(prov.supportsLiveModels),
-        totalCount: items.length,
-        items,
-        baseItems: null,
-        subgroups: null,
-      });
-    }
-  }
-  return groups;
-}
-
-async function saveProviderConfig(providerId, patch) {
-  state.savingProvider = providerId;
-  render();
-  try {
-    const res = await apiFetch('/v1/config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ providers: { [providerId]: patch } }),
-    });
-    const json = await res.json();
-    if (!res.ok || !json.ok) throw new Error(json?.error?.message || 'save_failed');
-    state.config = json.config;
-    showToast(t(state.lang, 'savedToast'));
-  } catch {
-    showToast(t(state.lang, 'errorSave'), true);
-  } finally {
-    state.savingProvider = null;
-    render();
-  }
-}
-
-async function saveApiKey(nextKey) {
-  state.savingApiKey = true;
-  render();
-  const cleanKey = String(nextKey || '').trim();
-  try {
-    const res = await apiFetch('/v1/config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ apiKey: cleanKey }),
-    });
-    const json = await res.json();
-    if (!res.ok || !json.ok) throw new Error(json?.error?.message || 'save_failed');
-    state.config = json.config;
-    state.apiKey = cleanKey;
-    saveStoredApiKey(cleanKey);
-    showToast(t(state.lang, 'savedToast'));
-  } catch {
-    showToast(t(state.lang, 'errorSave'), true);
-  } finally {
-    state.savingApiKey = false;
-    render();
-  }
-}
-
-async function unlockDashboardWithKey(candidateKey) {
-  const clean = String(candidateKey || '').trim();
-  if (!clean) return;
-  state.apiKey = clean;
-  saveStoredApiKey(clean);
-  await fetchAll({ refresh: true });
-  if (state.authLocked) {
-    state.apiKey = '';
-    saveStoredApiKey('');
-    showToast(t(state.lang, 'authInvalidToast'), true);
-  }
-}
-
-async function togglePause() {
-  try {
-    const res = await apiFetch('/v1/admin/pause', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ paused: !state.paused }),
-    });
-    const json = await res.json();
-    if (!res.ok || !json.ok) throw new Error('pause_failed');
-    state.paused = Boolean(json.paused);
-    render();
-    showToast(t(state.lang, state.paused ? 'pausedToast' : 'resumedToast'));
-  } catch {
-    showToast(t(state.lang, 'errorSave'), true);
-  }
-}
-
-async function triggerRestart() {
-  showToast(t(state.lang, 'restartingToast'));
-  try {
-    await apiFetch('/v1/admin/restart', { method: 'POST' });
-  } catch {
-    // Connection may close immediately as the process exits.
-  }
-  setTimeout(async () => {
-    await fetchAll({ refresh: true });
-    if (state.online) showToast(t(state.lang, 'restartedToast'));
-  }, 1100);
-}
-
-async function toggleAutostart(enabled) {
-  state.autostartBusy = true;
-  render();
-  try {
-    const res = await apiFetch('/v1/admin/autostart', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled }),
-    });
-    const json = await res.json();
-    if (!res.ok || !json.ok) throw new Error('autostart_failed');
-    state.autostart = { supported: Boolean(json.supported), enabled: Boolean(json.enabled) };
-    showToast(t(state.lang, state.autostart.enabled ? 'autostartOnToast' : 'autostartOffToast'));
-  } catch {
-    showToast(t(state.lang, 'errorSave'), true);
-  } finally {
-    state.autostartBusy = false;
-    render();
-  }
-}
-
-async function setLang(nextLang) {
-  if (!LANG_OPTIONS.some((o) => o.code === nextLang)) return;
-  state.lang = nextLang;
-  document.documentElement.lang = state.lang;
-  saveUiState({ lang: state.lang });
-  render();
-  apiFetch('/v1/config', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ lang: state.lang }),
-  }).catch(() => {});
-}
-
-async function saveFallbackConfig(patch) {
-  const prev = state.config?.fallback || { enabled: false, chain: ['', '', ''] };
-  const prevChain = Array.isArray(prev.chain) ? prev.chain : ['', '', ''];
-  const nextFallback = {
-    enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : Boolean(prev.enabled),
-    chain: Array.isArray(patch.chain)
-      ? [0, 1, 2].map((i) => String(patch.chain[i] || ''))
-      : [0, 1, 2].map((i) => String(prevChain[i] || '')),
-  };
-  state.config = { ...state.config, fallback: nextFallback };
-  render();
-  try {
-    const res = await apiFetch('/v1/config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fallback: nextFallback }),
-    });
-    const json = await res.json();
-    if (!res.ok || !json.ok) throw new Error('save_failed');
-    if (json.config) state.config = json.config;
-    render();
-    showToast(t(state.lang, 'savedToast'));
-  } catch {
-    state.config = { ...state.config, fallback: prev };
-    render();
-    showToast(t(state.lang, 'errorSave'), true);
-  }
-}
-
-function buildTestBaseModelGroups() {
-  const installed = state.providers.filter((p) => p.installed);
-  const groups = [];
-  for (const prov of installed) {
-    const items = getProviderModels(prov.id).map((e) => e.canonical);
-    if (items.length > 0) groups.push({ id: prov.id, label: prov.label, items });
-  }
-  return groups;
-}
-
-function buildOpenAiHistoryForTest() {
-  return state.testMessages
-    .filter((m) => !m.isError && (m.role === 'user' || m.role === 'assistant'))
-    .map((m) => {
-      if (m.role === 'user' && m.imageDataUrl) {
-        const parts = [];
-        if (m.text) parts.push({ type: 'text', text: m.text });
-        parts.push({ type: 'image_url', image_url: { url: m.imageDataUrl } });
-        return { role: 'user', content: parts };
-      }
-      return { role: m.role, content: m.text };
-    });
-}
-
-function scrollTestLogToBottom() {
-  const log = root.querySelector('[data-role="test-log"]');
-  if (log) log.scrollTop = log.scrollHeight;
-}
-
-async function sendTestMessage() {
-  if (state.testSending) return;
-  const text = state.testInput.trim();
-  const attachment = state.testAttachment;
-  if (!text && !attachment) return;
-
-  state.testMessages.push({
-    role: 'user',
-    text: text || (attachment ? 'Describe this image.' : ''),
-    imageDataUrl: attachment?.dataUrl || null,
-    imageName: attachment?.name || null,
-  });
-
-  const payloadMessages = buildOpenAiHistoryForTest();
-  const assistantMsg = { role: 'assistant', text: '', streaming: true, meta: '', isError: false };
-  state.testMessages.push(assistantMsg);
-  state.testInput = '';
-  state.testAttachment = null;
-  state.testSending = true;
-  const controller = new AbortController();
-  state.testAbort = controller;
-  render();
-  scrollTestLogToBottom();
-
-  const effectiveModel = resolveTestEffectiveModel(state.testModel, state.testCustomModel, state.presets);
-  const reqPayload = {
-    model: effectiveModel,
-    stream: true,
-    messages: payloadMessages,
-  };
-  if (state.testReasoning) {
-    reqPayload.reasoning_effort = state.testReasoning;
-  }
-  const t0 = performance.now();
-  try {
-    const res = await apiFetch('/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(reqPayload),
-      signal: controller.signal,
-    });
-
-    const ct = res.headers.get('content-type') || '';
-    if (!res.ok) {
-      let errText = `HTTP ${res.status}`;
-      try {
-        const j = await res.json();
-        errText = j?.error?.message || errText;
-      } catch {
-        // ignore parse error
-      }
-      throw new Error(errText);
-    }
-
-    let resolvedModel = effectiveModel;
-    if (ct.includes('text/event-stream') && res.body) {
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = '';
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        let nl;
-        while ((nl = buf.indexOf('\n')) >= 0) {
-          const line = buf.slice(0, nl).trim();
-          buf = buf.slice(nl + 1);
-          if (!line.startsWith('data:')) continue;
-          const dataStr = line.slice(5).trim();
-          if (!dataStr || dataStr === '[DONE]') continue;
-          try {
-            const chunk = JSON.parse(dataStr);
-            if (chunk.model) resolvedModel = chunk.model;
-            const delta = chunk.choices?.[0]?.delta?.content;
-            if (typeof delta === 'string' && delta) {
-              assistantMsg.text += delta;
-              const nodes = root.querySelectorAll('.test-msg-text');
-              const lastNode = nodes[nodes.length - 1];
-              if (lastNode) lastNode.textContent = assistantMsg.text;
-              scrollTestLogToBottom();
-            }
-          } catch {
-            // ignore non-JSON SSE line
-          }
-        }
-      }
-    } else {
-      const json = await res.json();
-      if (json.model) resolvedModel = json.model;
-      assistantMsg.text = json.choices?.[0]?.message?.content || '';
-    }
-
-    const elapsedSec = ((performance.now() - t0) / 1000).toFixed(1);
-    assistantMsg.meta = `${resolvedModel} · ${elapsedSec}${t(state.lang, 'secUnit')}`;
-    assistantMsg.streaming = false;
-  } catch (err) {
-    assistantMsg.streaming = false;
-    if (err?.name === 'AbortError') {
-      if (!assistantMsg.text) assistantMsg.text = '—';
-    } else {
-      assistantMsg.isError = true;
-      assistantMsg.text = err?.message || 'Request failed';
-    }
-  } finally {
-    state.testSending = false;
-    state.testAbort = null;
-    render();
-    scrollTestLogToBottom();
-    apiFetch('/v1/stats')
-      .then((r) => r.json())
-      .then((s) => {
-        state.stats = s;
-      })
-      .catch(() => {});
-  }
-}
-
 async function copyModelId(modelId) {
   try {
     await navigator.clipboard.writeText(modelId);
@@ -754,11 +206,16 @@ function render() {
       </div>
     `
     : state.tab === 'providers'
-      ? renderProvidersTab({ state, esc, ico, getProviderModelOptions })
+      ? renderProvidersTab({
+          state,
+          esc,
+          ico,
+          getProviderModelOptions: (id) => getProviderModelOptions(state, id),
+        })
       : state.tab === 'models'
-        ? renderModelsTab({ state, esc, ico, groups: buildCopyableModelsByProvider() })
+        ? renderModelsTab({ state, esc, ico, groups: buildCopyableModelsByProvider(state) })
         : state.tab === 'test'
-          ? renderTestTab({ state, esc, ico, baseModelGroups: buildTestBaseModelGroups() })
+          ? renderTestTab({ state, esc, ico, baseModelGroups: buildTestBaseModelGroups(state) })
           : state.tab === 'settings'
             ? renderSettingsTab({ state, esc, ico })
             : renderStatsTab({ state, esc });
@@ -841,6 +298,21 @@ function render() {
   }
 }
 
+const api = createGatewayApi({
+  state,
+  render,
+  showToast,
+  saveUiState,
+  saveStoredApiKey,
+  uiStoreKey: UI_STORE_KEY,
+});
+const { sendTestMessage } = createTestChatRunner({
+  state,
+  root,
+  apiFetch: api.apiFetch,
+  render,
+});
+
 function collectProviderDraft(providerId) {
   const row = root.querySelector(`.prov-row[data-provider="${providerId}"]`);
   if (!row) return null;
@@ -861,9 +333,9 @@ root.addEventListener('click', (e) => {
   if (!btn || btn.tagName === 'INPUT') return;
   const action = btn.dataset.action;
 
-  if (action === 'refresh') return fetchAll({ refresh: true });
-  if (action === 'pause') return togglePause();
-  if (action === 'restart') return triggerRestart();
+  if (action === 'refresh') return api.fetchAll({ refresh: true });
+  if (action === 'pause') return api.togglePause();
+  if (action === 'restart') return api.triggerRestart();
   if (action === 'tab') {
     state.tab = btn.dataset.tab;
     saveUiState({ tab: state.tab });
@@ -877,7 +349,7 @@ root.addEventListener('click', (e) => {
   }
   if (action === 'save-provider') {
     const draft = collectProviderDraft(btn.dataset.id);
-    if (draft) saveProviderConfig(btn.dataset.id, draft);
+    if (draft) api.saveProviderConfig(btn.dataset.id, draft);
     return;
   }
   if (action === 'toggle-model-group') {
@@ -893,7 +365,7 @@ root.addEventListener('click', (e) => {
     return render();
   }
   if (action === 'fetch-provider-models') {
-    return fetchProviderLiveModels(btn.dataset.id);
+    return api.fetchProviderLiveModels(btn.dataset.id);
   }
   if (action === 'test-send') return sendTestMessage();
   if (action === 'test-stop') {
@@ -926,18 +398,18 @@ root.addEventListener('click', (e) => {
   }
   if (action === 'save-api-key') {
     const val = String(root.querySelector('[data-field="apiKeyInput"]')?.value || '').trim();
-    return saveApiKey(val);
+    return api.saveApiKey(val);
   }
   if (action === 'auth-unlock') {
     const val = String(root.querySelector('[data-field="authUnlockInput"]')?.value || '').trim();
-    return unlockDashboardWithKey(val);
+    return api.unlockDashboardWithKey(val);
   }
 });
 
 root.addEventListener('change', (e) => {
   const el = e.target;
   if (el.dataset.field === 'langSelect') {
-    setLang(el.value);
+    api.setLang(el.value);
     return;
   }
   if (el.dataset.field === 'testPresetSelect') {
@@ -967,11 +439,11 @@ root.addEventListener('change', (e) => {
     return;
   }
   if (el.dataset.action === 'toggle-autostart') {
-    toggleAutostart(Boolean(el.checked));
+    api.toggleAutostart(Boolean(el.checked));
     return;
   }
   if (el.dataset.action === 'toggle-fallback') {
-    saveFallbackConfig({ enabled: Boolean(el.checked) });
+    api.saveFallbackConfig({ enabled: Boolean(el.checked) });
     return;
   }
   if (el.dataset.field === 'fallbackSlot') {
@@ -980,7 +452,7 @@ root.addEventListener('change', (e) => {
       const prevChain = Array.isArray(state.config?.fallback?.chain) ? state.config.fallback.chain : ['', '', ''];
       const chain = [0, 1, 2].map((i) => String(prevChain[i] || ''));
       chain[idx] = el.value;
-      saveFallbackConfig({ chain });
+      api.saveFallbackConfig({ chain });
     }
     return;
   }
@@ -1017,5 +489,5 @@ root.addEventListener('keydown', (e) => {
 });
 
 render();
-fetchAll();
-setInterval(pollHealth, HEALTH_POLL_MS);
+api.fetchAll();
+setInterval(api.pollHealth, HEALTH_POLL_MS);

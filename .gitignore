@@ -3,4 +3,6 @@ node_modules/
 *.log
 *.jsonl
 .env
+.agents
 .env.*
+docs/

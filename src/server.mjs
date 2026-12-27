@@ -11,23 +11,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { AUTO_PROVIDER_PRIORITY, CLI_PROVIDERS, PROVIDER_IDS } from './presets.mjs';
+import { AUTO_PROVIDER_PRIORITY, PROVIDER_IDS } from './presets.mjs';
 import {
-  applyProviderConfigToRoute,
-  applyProviderSystemPrompt,
-  buildExecutionPlan,
   buildOpenAiModelsList,
   buildPresetsList,
-  classifyCliErrorStatus,
-  ensureEstimatedUsage,
-  formatOpenAiCompletion,
-  formatSseChunk,
-  isReasoningUnsupportedError,
-  parseMessages,
   parseProviderFromChatPath,
   parseProviderFromModelsPath,
-  resolveRoute,
 } from './gatewayPure.mjs';
+import { executeChatCompletion } from './chatHandler.mjs';
 import {
   buildExtendedPath,
   detectInstalledClis,
@@ -56,6 +47,9 @@ const UI_FILES = Object.freeze({
   '/ui/renderTest.mjs': { file: 'renderTest.mjs', mime: 'application/javascript; charset=utf-8' },
   '/ui/renderStats.mjs': { file: 'renderStats.mjs', mime: 'application/javascript; charset=utf-8' },
   '/ui/renderSettings.mjs': { file: 'renderSettings.mjs', mime: 'application/javascript; charset=utf-8' },
+  '/ui/modelCatalog.mjs': { file: 'modelCatalog.mjs', mime: 'application/javascript; charset=utf-8' },
+  '/ui/api.mjs': { file: 'api.mjs', mime: 'application/javascript; charset=utf-8' },
+  '/ui/testChat.mjs': { file: 'testChat.mjs', mime: 'application/javascript; charset=utf-8' },
   '/ui/app.mjs': { file: 'app.mjs', mime: 'application/javascript; charset=utf-8' },
 });
 
@@ -464,264 +458,17 @@ export function createGatewayHandler({
       return sendJson(res, 400, { error: { message: err.message } });
     }
 
-    const parsedRaw = parseMessages(body);
-    const currentCfg = configStore.get();
-    const baseRoute = resolveRoute({
+    return executeChatCompletion({
+      res,
+      body,
       pathProvider: chatMatch.provider,
-      rawModel: parsedRaw.rawModel,
-      availableProviders: det.map,
-    });
-    const route = applyProviderConfigToRoute(baseRoute, currentCfg.providers, parsedRaw.reasoningEffort);
-
-    if (route.error || !route.provider) {
-      return sendJson(res, 503, { error: { message: route.error || 'No CLI available' } });
-    }
-
-    const plan = buildExecutionPlan({
-      primaryRoute: route,
-      fallbackConfig: currentCfg.fallback,
-      availableProviders: det.map,
-      providerConfigs: currentCfg.providers,
-      requestReasoningEffort: parsedRaw.reasoningEffort,
-    });
-
-    if (plan.length === 0) {
-      const spec = CLI_PROVIDERS[route.provider];
-      return sendJson(res, 503, {
-        error: {
-          message: `CLI "${route.provider}" (${spec?.bin || route.provider}) is not installed or not in PATH.`,
-          installHint: spec?.installHint || '',
-        },
-      });
-    }
-
-    const abortController = new AbortController();
-    res.on('close', () => {
-      if (!res.writableEnded) abortController.abort();
-    });
-
-    if (parsedRaw.stream) {
-      // Stream-bootstrap buffering: delay HTTP 200 text/event-stream until the first text delta
-      // so early errors (429 / 401 / 504 / 502) can seamlessly fall back or return proper HTTP status codes.
-      let headersSent = false;
-      let lastError = null;
-
-      const ensureSseHeaders = () => {
-        if (headersSent || res.writableEnded) return;
-        headersSent = true;
-        res.writeHead(200, {
-          'Content-Type': 'text/event-stream; charset=utf-8',
-          'Cache-Control': 'no-cache, no-transform',
-          Connection: 'keep-alive',
-          'Access-Control-Allow-Origin': '*',
-          'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-Key',
-        });
-      };
-
-      for (const attempt of plan) {
-        if (abortController.signal.aborted || res.writableEnded) break;
-        const attemptParsed = applyProviderSystemPrompt(
-          parsedRaw,
-          currentCfg.providers?.[attempt.provider]?.systemPrompt || '',
-        );
-        const attemptBinPath = det.details[attempt.provider]?.binPath || null;
-        const completionId = `cli-gw-${attempt.provider}-${Date.now().toString(36)}`;
-        const streamModelLabel = `${attempt.provider}:${attempt.model || 'default'}`;
-        const t0 = Date.now();
-        let streamedChars = 0;
-
-        const attemptProvCfg = currentCfg.providers?.[attempt.provider] || {};
-        const useLiveStream =
-          Boolean(CLI_PROVIDERS[attempt.provider]?.supportsStreaming) && attemptProvCfg.streaming !== false;
-        const runStreamingAttempt = (reasoningEffort) =>
-          runCliFn({
-            provider: attempt.provider,
-            parsed: attemptParsed,
-            model: attempt.model,
-            reasoningEffort,
-            toolMode: attemptProvCfg.toolMode || 'pure',
-            allowUserConfigs: Boolean(attemptProvCfg.allowUserConfigs),
-            streaming: useLiveStream,
-            binPath: attemptBinPath,
-            extendedPath,
-            timeoutMs,
-            signal: abortController.signal,
-            onDelta: useLiveStream
-              ? (delta) => {
-                  if (!delta || res.writableEnded) return;
-                  ensureSseHeaders();
-                  streamedChars += delta.length;
-                  res.write(formatSseChunk({ id: completionId, model: streamModelLabel, content: delta }));
-                }
-              : null,
-          });
-
-        try {
-          let result;
-          try {
-            result = await runStreamingAttempt(attempt.reasoningEffort || '');
-          } catch (firstErr) {
-            const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
-            if (
-              attempt.reasoningEffort &&
-              !headersSent &&
-              streamedChars === 0 &&
-              !abortController.signal.aborted &&
-              isReasoningUnsupportedError(firstMsg)
-            ) {
-              result = await runStreamingAttempt('');
-            } else {
-              throw firstErr;
-            }
-          }
-
-          if (!result.content && streamedChars === 0) {
-            throw new Error(`${attempt.provider} returned empty response`);
-          }
-
-          const finalUsage = ensureEstimatedUsage(result.usage, attemptParsed.combinedPrompt, result.content);
-          const finalModel = `${attempt.provider}:${result.model || attempt.model || 'default'}`;
-          if (!res.writableEnded) {
-            ensureSseHeaders();
-            if (streamedChars === 0 && result.content) {
-              res.write(formatSseChunk({ id: completionId, model: finalModel, content: result.content }));
-            }
-            res.write(
-              formatSseChunk({
-                id: completionId,
-                model: finalModel,
-                finishReason: 'stop',
-                usage: finalUsage,
-              }),
-            );
-            res.write('data: [DONE]\n\n');
-            res.end();
-          }
-          stats.record({
-            provider: attempt.provider,
-            model: result.model || attempt.model || 'default',
-            ok: true,
-            status: 200,
-            ms: Date.now() - t0,
-            usage: finalUsage,
-            telemetry: result.telemetry,
-          });
-          return;
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          const status = classifyCliErrorStatus(msg);
-          lastError = { msg, status };
-          stats.record({
-            provider: attempt.provider,
-            model: attempt.model || 'default',
-            ok: false,
-            status,
-            ms: Date.now() - t0,
-            error: msg,
-          });
-          if (headersSent || abortController.signal.aborted) break;
-        }
-      }
-
-      if (!res.writableEnded && lastError) {
-        if (!headersSent) {
-          return sendJson(res, lastError.status, { error: { message: lastError.msg, status: lastError.status } });
-        }
-        res.write(`data: ${JSON.stringify({ error: { message: lastError.msg, status: lastError.status } })}\n\n`);
-        res.write('data: [DONE]\n\n');
-        res.end();
-      }
-      return;
-    }
-
-    let lastError = null;
-    for (const attempt of plan) {
-      if (abortController.signal.aborted) break;
-      const attemptParsed = applyProviderSystemPrompt(
-        parsedRaw,
-        currentCfg.providers?.[attempt.provider]?.systemPrompt || '',
-      );
-      const attemptBinPath = det.details[attempt.provider]?.binPath || null;
-      const completionId = `cli-gw-${attempt.provider}-${Date.now().toString(36)}`;
-      const t0 = Date.now();
-
-      const attemptProvCfg = currentCfg.providers?.[attempt.provider] || {};
-      const runSyncAttempt = (reasoningEffort) =>
-        runCliFn({
-          provider: attempt.provider,
-          parsed: attemptParsed,
-          model: attempt.model,
-          reasoningEffort,
-          toolMode: attemptProvCfg.toolMode || 'pure',
-          allowUserConfigs: Boolean(attemptProvCfg.allowUserConfigs),
-          streaming: false,
-          binPath: attemptBinPath,
-          extendedPath,
-          timeoutMs,
-          signal: abortController.signal,
-        });
-
-      try {
-        let result;
-        try {
-          result = await runSyncAttempt(attempt.reasoningEffort || '');
-        } catch (firstErr) {
-          const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
-          if (
-            attempt.reasoningEffort &&
-            !abortController.signal.aborted &&
-            isReasoningUnsupportedError(firstMsg)
-          ) {
-            result = await runSyncAttempt('');
-          } else {
-            throw firstErr;
-          }
-        }
-
-        if (!result.content) {
-          throw new Error(`${attempt.provider} returned empty response`);
-        }
-
-        const finalUsage = ensureEstimatedUsage(result.usage, attemptParsed.combinedPrompt, result.content);
-        stats.record({
-          provider: attempt.provider,
-          model: result.model || attempt.model || 'default',
-          ok: true,
-          status: 200,
-          ms: Date.now() - t0,
-          usage: finalUsage,
-          telemetry: result.telemetry,
-        });
-
-        return sendJson(
-          res,
-          200,
-          formatOpenAiCompletion({
-            id: completionId,
-            provider: attempt.provider,
-            model: result.model || attempt.model || 'default',
-            content: result.content,
-            usage: finalUsage,
-          }),
-        );
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        const status = classifyCliErrorStatus(msg);
-        lastError = { msg, status };
-        stats.record({
-          provider: attempt.provider,
-          model: attempt.model || 'default',
-          ok: false,
-          status,
-          ms: Date.now() - t0,
-          error: msg,
-        });
-        if (abortController.signal.aborted) break;
-      }
-    }
-
-    return sendJson(res, lastError?.status || 502, {
-      error: { message: lastError?.msg || 'All providers failed', status: lastError?.status || 502 },
+      det,
+      currentCfg: configStore.get(),
+      runCliFn,
+      extendedPath,
+      timeoutMs,
+      stats,
+      sendJson,
     });
   };
 }

@@ -1,0 +1,222 @@
+// Execution handler for OpenAI-compatible /v1/chat/completions (streaming & sync with failover).
+
+import { CLI_PROVIDERS } from './presets.mjs';
+import {
+  applyProviderConfigToRoute,
+  applyProviderSystemPrompt,
+  buildExecutionPlan,
+  classifyCliErrorStatus,
+  ensureEstimatedUsage,
+  formatOpenAiCompletion,
+  formatSseChunk,
+  isReasoningUnsupportedError,
+  parseMessages,
+  resolveRoute,
+} from './gatewayPure.mjs';
+
+function writeSseHeaders(res) {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-Key',
+  });
+}
+
+async function runAttemptWithReasoningFallback({ attempt, runOnce, canRetry }) {
+  try {
+    return await runOnce(attempt.reasoningEffort || '');
+  } catch (firstErr) {
+    const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+    if (attempt.reasoningEffort && canRetry() && isReasoningUnsupportedError(firstMsg)) {
+      return await runOnce('');
+    }
+    throw firstErr;
+  }
+}
+
+export async function executeChatCompletion({
+  res,
+  body,
+  pathProvider,
+  det,
+  currentCfg,
+  runCliFn,
+  extendedPath,
+  timeoutMs,
+  stats,
+  sendJson,
+}) {
+  const parsedRaw = parseMessages(body);
+  const baseRoute = resolveRoute({
+    pathProvider,
+    rawModel: parsedRaw.rawModel,
+    availableProviders: det.map,
+  });
+  const route = applyProviderConfigToRoute(baseRoute, currentCfg.providers, parsedRaw.reasoningEffort);
+
+  if (route.error || !route.provider) {
+    return sendJson(res, 503, { error: { message: route.error || 'No CLI available' } });
+  }
+
+  const plan = buildExecutionPlan({
+    primaryRoute: route,
+    fallbackConfig: currentCfg.fallback,
+    availableProviders: det.map,
+    providerConfigs: currentCfg.providers,
+    requestReasoningEffort: parsedRaw.reasoningEffort,
+  });
+
+  if (plan.length === 0) {
+    const spec = CLI_PROVIDERS[route.provider];
+    return sendJson(res, 503, {
+      error: {
+        message: `CLI "${route.provider}" (${spec?.bin || route.provider}) is not installed or not in PATH.`,
+        installHint: spec?.installHint || '',
+      },
+    });
+  }
+
+  const abortController = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) abortController.abort();
+  });
+
+  const isStream = Boolean(parsedRaw.stream);
+  // Stream-bootstrap buffering: delay HTTP 200 text/event-stream until the first text delta
+  // so early errors (429 / 401 / 504 / 502) can seamlessly fall back or return proper HTTP status codes.
+  let headersSent = false;
+  let lastError = null;
+
+  const ensureSseHeaders = () => {
+    if (headersSent || res.writableEnded) return;
+    headersSent = true;
+    writeSseHeaders(res);
+  };
+
+  for (const attempt of plan) {
+    if (abortController.signal.aborted || res.writableEnded) break;
+    const attemptProvCfg = currentCfg.providers?.[attempt.provider] || {};
+    const attemptParsed = applyProviderSystemPrompt(parsedRaw, attemptProvCfg.systemPrompt || '');
+    const attemptBinPath = det.details[attempt.provider]?.binPath || null;
+    const completionId = `cli-gw-${attempt.provider}-${Date.now().toString(36)}`;
+    const streamModelLabel = `${attempt.provider}:${attempt.model || 'default'}`;
+    const t0 = Date.now();
+    let streamedChars = 0;
+
+    const useLiveStream =
+      isStream &&
+      Boolean(CLI_PROVIDERS[attempt.provider]?.supportsStreaming) &&
+      attemptProvCfg.streaming !== false;
+
+    const runOnce = (reasoningEffort) =>
+      runCliFn({
+        provider: attempt.provider,
+        parsed: attemptParsed,
+        model: attempt.model,
+        reasoningEffort,
+        toolMode: attemptProvCfg.toolMode || 'pure',
+        allowUserConfigs: Boolean(attemptProvCfg.allowUserConfigs),
+        streaming: useLiveStream,
+        binPath: attemptBinPath,
+        extendedPath,
+        timeoutMs,
+        signal: abortController.signal,
+        onDelta: useLiveStream
+          ? (delta) => {
+              if (!delta || res.writableEnded) return;
+              ensureSseHeaders();
+              streamedChars += delta.length;
+              res.write(formatSseChunk({ id: completionId, model: streamModelLabel, content: delta }));
+            }
+          : null,
+      });
+
+    try {
+      const result = await runAttemptWithReasoningFallback({
+        attempt,
+        runOnce,
+        canRetry: () => !headersSent && streamedChars === 0 && !abortController.signal.aborted,
+      });
+
+      if (!result.content && (!isStream || streamedChars === 0)) {
+        throw new Error(`${attempt.provider} returned empty response`);
+      }
+
+      const finalUsage = ensureEstimatedUsage(result.usage, attemptParsed.combinedPrompt, result.content);
+      const resolvedModelName = result.model || attempt.model || 'default';
+
+      if (isStream) {
+        const finalModel = `${attempt.provider}:${resolvedModelName}`;
+        if (!res.writableEnded) {
+          ensureSseHeaders();
+          if (streamedChars === 0 && result.content) {
+            res.write(formatSseChunk({ id: completionId, model: finalModel, content: result.content }));
+          }
+          res.write(
+            formatSseChunk({
+              id: completionId,
+              model: finalModel,
+              finishReason: 'stop',
+              usage: finalUsage,
+            }),
+          );
+          res.write('data: [DONE]\n\n');
+          res.end();
+        }
+      }
+
+      stats.record({
+        provider: attempt.provider,
+        model: resolvedModelName,
+        ok: true,
+        status: 200,
+        ms: Date.now() - t0,
+        usage: finalUsage,
+        telemetry: result.telemetry,
+      });
+
+      if (isStream) return;
+      return sendJson(
+        res,
+        200,
+        formatOpenAiCompletion({
+          id: completionId,
+          provider: attempt.provider,
+          model: resolvedModelName,
+          content: result.content,
+          usage: finalUsage,
+        }),
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = classifyCliErrorStatus(msg);
+      lastError = { msg, status };
+      stats.record({
+        provider: attempt.provider,
+        model: attempt.model || 'default',
+        ok: false,
+        status,
+        ms: Date.now() - t0,
+        error: msg,
+      });
+      if (headersSent || abortController.signal.aborted) break;
+    }
+  }
+
+  if (res.writableEnded) return;
+  if (isStream && lastError) {
+    if (!headersSent) {
+      return sendJson(res, lastError.status, { error: { message: lastError.msg, status: lastError.status } });
+    }
+    res.write(`data: ${JSON.stringify({ error: { message: lastError.msg, status: lastError.status } })}\n\n`);
+    res.write('data: [DONE]\n\n');
+    res.end();
+    return;
+  }
+
+  return sendJson(res, lastError?.status || 502, {
+    error: { message: lastError?.msg || 'All providers failed', status: lastError?.status || 502 },
+  });
+}

@@ -1,7 +1,7 @@
 {
   "name": "cli-llm-gateway",
   "version": "1.0.0",
-  "description": "Zero-dependency local OpenAI-compatible HTTP gateway and minimalist dashboard for local AI CLI tools (OpenCode, Claude Code, Kiro, Codex, Antigravity, Gemini, Qwen, DeepSeek).",
+  "description": "Zero-dependency local OpenAI-compatible HTTP gateway and minimalist dashboard for local AI CLI tools (OpenCode, Claude Code, Kiro, Codex, Antigravity, Mistral Vibe).",
   "type": "module",
   "license": "MIT",
   "bin": {
