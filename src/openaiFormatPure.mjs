@@ -32,9 +32,10 @@ export function formatOpenAiCompletion({
   model,
   content,
   usage,
+  gatewayMeta = null,
   created = Math.floor(Date.now() / 1000),
 }) {
-  return {
+  const payload = {
     id,
     object: 'chat.completion',
     created,
@@ -48,6 +49,8 @@ export function formatOpenAiCompletion({
     ],
     usage: usage || { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
   };
+  if (gatewayMeta) payload.x_gateway = gatewayMeta;
+  return payload;
 }
 
 export function formatSseChunk({
@@ -56,6 +59,7 @@ export function formatSseChunk({
   content = null,
   finishReason = null,
   usage = null,
+  gatewayMeta = null,
   created = Math.floor(Date.now() / 1000),
 }) {
   const payload = {
@@ -72,6 +76,7 @@ export function formatSseChunk({
     ],
   };
   if (usage) payload.usage = usage;
+  if (gatewayMeta) payload.x_gateway = gatewayMeta;
   return `data: ${JSON.stringify(payload)}\n\n`;
 }
 

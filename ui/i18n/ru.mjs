@@ -86,6 +86,7 @@ export default Object.freeze({
   defaultReasoningAuto: "По умолчанию CLI",
   defaultReasoningHint: "Если модель не поддерживает уровень, запрос повторится без него",
   testReasoningLabel: "Reasoning",
+  testReasoningFallbackWarn: "Reasoning не поддержан — повторён без флага",
   modelsReasoningHint: "Уровень рассуждения: добавьте (low) или #high к ID модели — off, minimal, low, medium, high, xhigh, max. Например: opencode/deepseek-v4.1-flash#low",
   backBtn: "Назад",
   closeBtn: "Закрыть",

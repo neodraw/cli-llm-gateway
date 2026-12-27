@@ -86,6 +86,7 @@ export default Object.freeze({
   defaultReasoningAuto: "Por defecto del CLI",
   defaultReasoningHint: "Reintenta sin este nivel si el modelo no lo soporta",
   testReasoningLabel: "Razonamiento",
+  testReasoningFallbackWarn: "Razonamiento no soportado — reintentado sin parámetro",
   modelsReasoningHint: "Nivel de razonamiento: añade (low) o #high al ID del modelo — off, minimal, low, medium, high, xhigh, max. Ejemplo: opencode/deepseek-v4.1-flash#low",
   backBtn: "Atrás",
   closeBtn: "Cerrar",

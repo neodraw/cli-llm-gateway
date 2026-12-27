@@ -572,6 +572,47 @@ test('[GW-UNIT-24] Cursor CLI (agent): routing, invocation (-p --output-format s
   assert.equal(out.telemetry.cacheReadTokens, 3);
   assert.equal(out.telemetry.costUsd, 0.001);
 
+  // 3b. Cursor `--stream-partial-output` real NDJSON: skip final duplicate assistant summary (has session_id, no timestamp_ms)
+  const partial1 = JSON.stringify({
+    type: 'assistant',
+    message: { role: 'assistant', content: [{ type: 'text', text: 'Hello' }] },
+    session_id: 'ses-1',
+    timestamp_ms: 1798408948830,
+  });
+  const partial2 = JSON.stringify({
+    type: 'assistant',
+    message: { role: 'assistant', content: [{ type: 'text', text: ' world' }] },
+    session_id: 'ses-1',
+    timestamp_ms: 1798408948831,
+  });
+  const summaryDup = JSON.stringify({
+    type: 'assistant',
+    message: { role: 'assistant', content: [{ type: 'text', text: 'Hello world' }] },
+    session_id: 'ses-1',
+  });
+  assert.equal(extractStreamDelta('cursor', partial1), 'Hello');
+  assert.equal(extractStreamDelta('cursor', partial2), ' world');
+  assert.equal(extractStreamDelta('cursor', summaryDup), null);
+
+  const camelUsageOut = parseOutput(
+    'cursor',
+    [
+      partial1,
+      partial2,
+      summaryDup,
+      JSON.stringify({
+        type: 'result',
+        result: 'Hello world',
+        usage: { inputTokens: 100, outputTokens: 17, cacheReadTokens: 40, cacheWriteTokens: 0, reasoningTokens: 15 },
+      }),
+    ].join('\n'),
+  );
+  assert.equal(camelUsageOut.content, 'Hello world');
+  assert.equal(camelUsageOut.usage.prompt_tokens, 140);
+  assert.equal(camelUsageOut.usage.completion_tokens, 17);
+  assert.equal(camelUsageOut.telemetry.cacheReadTokens, 40);
+  assert.equal(camelUsageOut.telemetry.reasoningTokens, 15);
+
   // 4. --list-models parser (ANSI, spinner, auto skipped)
   const rawModels = [
     '\rLoading models...\rAvailable models',

@@ -86,6 +86,7 @@ export default Object.freeze({
   defaultReasoningAuto: "CLI-Standard",
   defaultReasoningHint: "Wiederholt automatisch ohne Flag, falls das Modell die Stufe nicht unterstützt",
   testReasoningLabel: "Reasoning",
+  testReasoningFallbackWarn: "Reasoning nicht unterstützt — ohne Flag wiederholt",
   modelsReasoningHint: "Reasoning-Suffix: (low) oder #high an die Modell-ID anhängen — off, minimal, low, medium, high, xhigh, max. Beispiel: opencode/deepseek-v4.1-flash#low",
   backBtn: "Zurück",
   closeBtn: "Schließen",

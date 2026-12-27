@@ -28,6 +28,11 @@ export function extractStreamDelta(provider, line) {
 
   if (provider === 'claudecode' || provider === 'cursor') {
     if (o.type === 'assistant' && o.message) {
+      // Cursor `--stream-partial-output` emits incremental deltas with `timestamp_ms` followed by
+      // a final summary `assistant` event carrying `session_id` without `timestamp_ms` — skip the summary duplicate.
+      if (provider === 'cursor' && o.session_id && o.timestamp_ms === undefined) {
+        return null;
+      }
       if (typeof o.message.content === 'string' && o.message.content) return o.message.content;
       if (Array.isArray(o.message.content)) {
         const text = o.message.content
@@ -95,6 +100,9 @@ export function parseOutput(provider, stdout, { codexLastMsg = '' } = {}) {
         if (o.type === 'system' && o.model) model = o.model;
         if (o.type === 'assistant' && o.message) {
           if (o.message.model) model = o.message.model;
+          if (provider === 'cursor' && o.session_id && o.timestamp_ms === undefined && assistantChunks.length > 0) {
+            continue;
+          }
           const t =
             typeof o.message.content === 'string'
               ? o.message.content
@@ -111,13 +119,26 @@ export function parseOutput(provider, stdout, { codexLastMsg = '' } = {}) {
             telemetry.costUsd = Number(o.total_cost_usd);
           }
           if (o.usage) {
-            const cacheRead = Number(o.usage.cache_read_input_tokens || o.usage.cache_read_tokens || 0);
-            const cacheWrite = Number(o.usage.cache_creation_input_tokens || 0);
+            const cacheRead = Number(
+              o.usage.cache_read_input_tokens ?? o.usage.cache_read_tokens ?? o.usage.cacheReadTokens ?? 0,
+            );
+            const cacheWrite = Number(
+              o.usage.cache_creation_input_tokens ?? o.usage.cacheWriteTokens ?? 0,
+            );
+            const reasoning = Number(o.usage.reasoning_tokens ?? o.usage.reasoningTokens ?? 0);
             telemetry.cacheReadTokens = cacheRead;
             telemetry.cacheWriteTokens = cacheWrite;
-            usage.prompt_tokens = Number(o.usage.input_tokens || o.usage.prompt_tokens || 0) + cacheRead + cacheWrite;
-            usage.completion_tokens = Number(o.usage.output_tokens || o.usage.completion_tokens || 0);
-            usage.total_tokens = Number(o.usage.total_tokens || usage.prompt_tokens + usage.completion_tokens);
+            if (reasoning > 0) telemetry.reasoningTokens = reasoning;
+            usage.prompt_tokens =
+              Number(o.usage.input_tokens ?? o.usage.prompt_tokens ?? o.usage.inputTokens ?? 0) +
+              cacheRead +
+              cacheWrite;
+            usage.completion_tokens = Number(
+              o.usage.output_tokens ?? o.usage.completion_tokens ?? o.usage.outputTokens ?? 0,
+            );
+            usage.total_tokens = Number(
+              o.usage.total_tokens ?? o.usage.totalTokens ?? usage.prompt_tokens + usage.completion_tokens,
+            );
           }
         }
       } catch {

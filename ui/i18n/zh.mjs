@@ -86,6 +86,7 @@ export default Object.freeze({
   defaultReasoningAuto: "CLI 默认",
   defaultReasoningHint: "若模型不支持所选级别，将自动去掉该参数重试",
   testReasoningLabel: "推理",
+  testReasoningFallbackWarn: "不支持该推理级别 — 已按默认重试",
   modelsReasoningHint: "推理强度后缀：在模型 ID 后加 (low) 或 #high — off, minimal, low, medium, high, xhigh, max。示例：opencode/deepseek-v4.1-flash#low",
   backBtn: "返回",
   closeBtn: "关闭",

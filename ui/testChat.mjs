@@ -17,7 +17,7 @@ export function buildOpenAiHistoryForTest(messages = []) {
     });
 }
 
-export function createTestChatRunner({ state, root, apiFetch, render }) {
+export function createTestChatRunner({ state, root, apiFetch, render, onAfterResponse }) {
   function scrollTestLogToBottom() {
     const log = root.querySelector('[data-role="test-log"]');
     if (log) log.scrollTop = log.scrollHeight;
@@ -96,6 +96,9 @@ export function createTestChatRunner({ state, root, apiFetch, render }) {
             try {
               const chunk = JSON.parse(dataStr);
               if (chunk.model) resolvedModel = chunk.model;
+              if (chunk.x_gateway?.reasoning_fallback) {
+                assistantMsg.reasoningFallback = chunk.x_gateway.reasoning_fallback;
+              }
               const delta = chunk.choices?.[0]?.delta?.content;
               if (typeof delta === 'string' && delta) {
                 assistantMsg.text += delta;
@@ -112,6 +115,9 @@ export function createTestChatRunner({ state, root, apiFetch, render }) {
       } else {
         const json = await res.json();
         if (json.model) resolvedModel = json.model;
+        if (json.x_gateway?.reasoning_fallback) {
+          assistantMsg.reasoningFallback = json.x_gateway.reasoning_fallback;
+        }
         assistantMsg.text = json.choices?.[0]?.message?.content || '';
       }
 
@@ -137,6 +143,7 @@ export function createTestChatRunner({ state, root, apiFetch, render }) {
           state.stats = s;
         })
         .catch(() => {});
+      onAfterResponse?.();
     }
   }
 

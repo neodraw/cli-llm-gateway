@@ -86,6 +86,7 @@ export default Object.freeze({
   defaultReasoningAuto: "CLI 기본값",
   defaultReasoningHint: "모델이 지원하지 않으면 해당 옵션 없이 자동 재시도합니다",
   testReasoningLabel: "추론",
+  testReasoningFallbackWarn: "추론 옵션 미지원 — 기본값으로 재시도됨",
   modelsReasoningHint: "추론 수준 접미사: 모델 ID 뒤에 (low) 또는 #high 추가 — off, minimal, low, medium, high, xhigh, max. 예: opencode/deepseek-v4.1-flash#low",
   backBtn: "뒤로",
   closeBtn: "닫기",

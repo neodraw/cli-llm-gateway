@@ -27,11 +27,19 @@ function writeSseHeaders(res, corsHeaders = null) {
 
 async function runAttemptWithReasoningFallback({ attempt, runOnce, canRetry }) {
   try {
-    return await runOnce(attempt.reasoningEffort || '');
+    const result = await runOnce(attempt.reasoningEffort || '');
+    return { result, reasoningFallback: null };
   } catch (firstErr) {
     const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
     if (attempt.reasoningEffort && canRetry() && isReasoningUnsupportedError(firstMsg)) {
-      return await runOnce('');
+      const result = await runOnce('');
+      return {
+        result,
+        reasoningFallback: {
+          requested: attempt.reasoningEffort,
+          reason: firstMsg.slice(0, 240),
+        },
+      };
     }
     throw firstErr;
   }
@@ -161,7 +169,7 @@ export async function executeChatCompletion({
     };
 
     try {
-      const result = await runAttemptWithReasoningFallback({
+      const { result, reasoningFallback } = await runAttemptWithReasoningFallback({
         attempt,
         runOnce,
         canRetry: () => !headersSent && streamedChars === 0 && !abortController.signal.aborted,
@@ -173,6 +181,7 @@ export async function executeChatCompletion({
 
       const finalUsage = ensureEstimatedUsage(result.usage, attemptParsed.combinedPrompt, result.content);
       const resolvedModelName = result.model || attempt.model || 'default';
+      const gatewayMeta = reasoningFallback ? { reasoning_fallback: reasoningFallback } : null;
 
       if (isStream) {
         const finalModel = `${attempt.provider}:${resolvedModelName}`;
@@ -187,6 +196,7 @@ export async function executeChatCompletion({
               model: finalModel,
               finishReason: 'stop',
               usage: finalUsage,
+              gatewayMeta,
             }),
           );
           res.write('data: [DONE]\n\n');
@@ -214,6 +224,7 @@ export async function executeChatCompletion({
           model: resolvedModelName,
           content: result.content,
           usage: finalUsage,
+          gatewayMeta,
         }),
       );
     } catch (err) {

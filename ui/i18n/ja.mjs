@@ -86,6 +86,7 @@ export default Object.freeze({
   defaultReasoningAuto: "CLI デフォルト",
   defaultReasoningHint: "モデルが未対応の場合、この指定なしで自動再試行します",
   testReasoningLabel: "推論",
+  testReasoningFallbackWarn: "推論レベル非対応 — デフォルトで再試行",
   modelsReasoningHint: "推論レベル指定：モデルID末尾に (low) や #high を追加 — off, minimal, low, medium, high, xhigh, max。例：opencode/deepseek-v4.1-flash#low",
   backBtn: "戻る",
   closeBtn: "閉じる",

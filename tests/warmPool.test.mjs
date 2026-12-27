@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { createWarmPool } from '../src/warmPool.mjs';
 import { createGatewayHandler } from '../src/server.mjs';
 import { normalizeGatewayConfig, parseMessages } from '../src/gatewayPure.mjs';
+import { renderTestTab } from '../ui/renderTest.mjs';
 import { invokeHandler } from './helpers.mjs';
 
 async function createMockBin(tmpDir, name, jsBody) {
@@ -383,6 +384,10 @@ test('[WP-04] codex app-server reuses persistent JSON-RPC process with isolated 
       tmpDir,
       'mock-codex',
       `
+if (process.argv.includes('--ignore-user-config')) {
+  process.stderr.write('error: unexpected argument --ignore-user-config found\\n');
+  process.exit(2);
+}
 let buf = '';
 let threadSeq = 0;
 process.stdin.setEncoding('utf8');
@@ -765,6 +770,9 @@ process.stdin.on('end', () => {
       }
       if (u.pathname.endsWith('/message') && opts.method === 'POST') {
         const body = JSON.parse(opts.body || '{}');
+        // Verify `kilo-auto/free` (without leading `kilo/`) still resolves to providerID='kilo'.
+        assert.equal(body.model?.providerID, 'kilo');
+        assert.equal(body.model?.modelID, 'kilo-auto/free');
         const prompt = body.parts?.[0]?.text || '';
         return {
           ok: true,
@@ -809,7 +817,7 @@ process.stdin.on('end', () => {
           provider: 'kilo',
           binPath: 'mock-kilo',
           parsed: parseMessages({ messages: [{ role: 'user', content: 'pong' }] }),
-          model: 'kilo/kilo-auto/free',
+          model: 'kilo-auto/free',
           toolMode: 'pure',
           extendedPath: process.env.PATH,
           timeoutMs: 5000,
@@ -926,4 +934,72 @@ process.stdin.on('end', () => {
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
+});
+
+// ---------------------------------------------------------------------------
+// 9. Reasoning fallback warning (`x_gateway.reasoning_fallback`) & Test Chat UI badge
+// ---------------------------------------------------------------------------
+test('[WP-09] unsupported reasoning retry attaches x_gateway.reasoning_fallback in JSON/SSE and renders orange .test-msg-warn', async () => {
+  let calls = 0;
+  const handler = createGatewayHandler({
+    configPath: null,
+    statsLogPath: '',
+    detectFn: () => ({
+      map: { codex: true },
+      details: { codex: { id: 'codex', bin: 'codex', installed: true, binPath: '/usr/bin/codex', supportsStreaming: false } },
+      checkedAt: new Date().toISOString(),
+    }),
+    runCliFn: async ({ reasoningEffort }) => {
+      calls += 1;
+      if (reasoningEffort === 'off') {
+        throw new Error('codex failed (exit 1): unsupported reasoning effort value "none"');
+      }
+      return { content: 'retried-ok', usage: null, model: 'gpt-6-luna', telemetry: null };
+    },
+  });
+
+  // Sync JSON response
+  const resSync = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/chat/completions',
+    body: { model: 'codex/default', reasoning_effort: 'off', messages: [{ role: 'user', content: 'hi' }] },
+  });
+  assert.equal(resSync.status, 200);
+  const bodySync = resSync.json();
+  assert.equal(bodySync.choices[0].message.content, 'retried-ok');
+  assert.equal(bodySync.x_gateway?.reasoning_fallback?.requested, 'off');
+  assert.match(bodySync.x_gateway?.reasoning_fallback?.reason || '', /unsupported reasoning effort/i);
+  assert.equal(calls, 2);
+
+  // Streaming SSE response
+  const resSse = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/chat/completions',
+    body: { model: 'codex/default', reasoning_effort: 'off', stream: true, messages: [{ role: 'user', content: 'hi' }] },
+  });
+  assert.equal(resSse.status, 200);
+  assert.match(resSse.text, /"reasoning_fallback":\{"requested":"off"/);
+
+  // UI renders orange `.test-msg-warn` badge
+  const html = renderTestTab({
+    state: {
+      lang: 'ru',
+      testModel: 'codex/default',
+      testCustomModel: '',
+      testReasoning: 'off',
+      presets: [],
+      testMessages: [
+        {
+          role: 'assistant',
+          text: 'retried-ok',
+          meta: 'codex:gpt-6-luna · 2.5с',
+          reasoningFallback: bodySync.x_gateway.reasoning_fallback,
+        },
+      ],
+    },
+    esc: (s) => String(s ?? ''),
+    ico: () => '',
+  });
+  assert.match(html, /class="test-msg-warn"/);
+  assert.match(html, /off → default/);
 });

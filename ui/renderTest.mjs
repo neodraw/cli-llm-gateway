@@ -100,6 +100,13 @@ export function renderTestTab({ state, esc, ico }) {
                     : ''
               }</div>
               ${m.meta ? `<div class="test-msg-meta">${esc(m.meta)}</div>` : ''}
+              ${
+                m.reasoningFallback
+                  ? `<div class="test-msg-warn" title="${esc(m.reasoningFallback.reason || '')}">⚠ ${esc(
+                      t(state.lang, 'testReasoningFallbackWarn'),
+                    )} (${esc(m.reasoningFallback.requested)} → default)</div>`
+                  : ''
+              }
             </div>
           `;
         })

@@ -340,9 +340,17 @@ export function createWarmPool({
     }
   }
 
-  function splitOpenCodeModel(rawModel) {
+  function splitOpenCodeModel(rawModel, provider = 'opencode') {
     const clean = String(rawModel || '').trim();
     if (!clean) return null;
+    if (provider === 'kilo') {
+      if (clean.startsWith('kilo/')) {
+        return { providerID: 'kilo', modelID: clean.slice('kilo/'.length) };
+      }
+      if (clean.startsWith('kilo-auto/') || !clean.includes('/')) {
+        return { providerID: 'kilo', modelID: clean };
+      }
+    }
     const slash = clean.indexOf('/');
     if (slash <= 0 || slash === clean.length - 1) return null;
     return {
@@ -400,7 +408,7 @@ export function createWarmPool({
         parts: [{ type: 'text', text: params.parsed?.conversationPrompt || params.parsed?.combinedPrompt || '' }],
       };
       if (params.parsed?.systemPrompt) msgBody.system = params.parsed.systemPrompt;
-      const modelObj = splitOpenCodeModel(params.model);
+      const modelObj = splitOpenCodeModel(params.model, provider);
       if (modelObj) msgBody.model = modelObj;
       if (params.reasoningEffort && params.reasoningEffort !== 'off') {
         msgBody.variant =
@@ -818,8 +826,9 @@ export function createWarmPool({
         }
 
         const runDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cli-gw-warm-cdx-'));
+        // Note: `codex app-server` does not accept `--ignore-user-config` (exec-only flag);
+        // isolation is enforced via empty tmpdir cwd + per-thread sandbox/approvalPolicy/ephemeral.
         const args = ['app-server'];
-        if (!allowUserConfigs) args.push('--ignore-user-config');
         const child = spawnFn(bin, args, {
           cwd: runDir,
           stdio: ['pipe', 'pipe', 'pipe'],
@@ -1085,7 +1094,14 @@ export function createWarmPool({
         input: [{ type: 'text', text: params.parsed?.combinedPrompt || '' }],
       };
       if (params.model) turnStartParams.model = params.model;
-      if (params.reasoningEffort) turnStartParams.effort = params.reasoningEffort;
+      if (params.reasoningEffort) {
+        turnStartParams.effort =
+          params.reasoningEffort === 'off' || params.reasoningEffort === 'minimal'
+            ? 'none'
+            : params.reasoningEffort === 'max'
+              ? 'xhigh'
+              : params.reasoningEffort;
+      }
 
       entry
         .sendRpc('turn/start', turnStartParams, params.timeoutMs)
