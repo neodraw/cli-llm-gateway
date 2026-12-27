@@ -874,6 +874,7 @@ test('[GW-SEC-03] LAN (Wi-Fi) access guard, private Host allowlist, and CORS pen
   const html = renderSettingsTab({
     state: {
       lang: 'ru',
+      settingsSection: 'security',
       apiKeySet: true,
       config: { network: { allowLan: true, allowedOrigins: [phoneOrigin] } },
       network: {

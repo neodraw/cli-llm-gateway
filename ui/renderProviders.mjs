@@ -3,6 +3,7 @@
 import { t } from './i18n.mjs';
 import { renderInfoButton, renderSegmentedControl } from './components.mjs';
 import { formatCopyableModelId } from './modelCatalog.mjs';
+import { isProviderWarm } from './store.mjs';
 
 export function getSavedProviderConfig(state, providerId) {
   const raw = state.config?.providers?.[providerId] || {};
@@ -52,8 +53,11 @@ export function renderProvidersTab({ state, esc, ico }) {
     .map((p) => {
       const active = selected?.id === p.id;
       const enabled = state.config?.providers?.[p.id]?.enabled !== false;
+      const warm = enabled && isProviderWarm(state, p.id);
       const cfg = getSavedProviderConfig(state, p.id);
       const summary = cfg.defaultModel || '';
+      const dotClass = !enabled ? 'is-off' : warm ? 'is-warm' : 'is-on';
+      const dotTitle = warm ? ` title="${esc(t(state.lang, 'providerWarmTitle'))}"` : '';
       return `
         <button
           class="side-item ${active ? 'is-active' : ''} ${!enabled ? 'is-disabled' : ''}"
@@ -62,7 +66,7 @@ export function renderProvidersTab({ state, esc, ico }) {
           data-id="${esc(p.id)}"
         >
           <span class="side-item-head">
-            <span class="prov-dot ${enabled ? 'is-on' : 'is-off'}" aria-hidden="true"></span>
+            <span class="prov-dot ${dotClass}"${dotTitle} aria-hidden="true"></span>
             <span class="side-item-label">${esc(p.label)}</span>
           </span>
           <span class="side-item-meta">

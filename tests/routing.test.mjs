@@ -373,6 +373,7 @@ test('[GW-UNIT-13] provider fallback config, execution plan, HTTP/SSE failover, 
   const ico = (name) => `<svg data-ico="${name}"></svg>`;
   const baseState = {
     lang: 'ru',
+    settingsSection: 'providers',
     paused: false,
     autostart: { supported: false, enabled: false },
     providers: [

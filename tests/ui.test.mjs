@@ -45,6 +45,11 @@ import { DICT, LANG_OPTIONS } from "../ui/i18n.mjs";
 import { renderProvidersTab, isProviderDirty } from "../ui/renderProviders.mjs";
 import { bindDashboardEvents } from "../ui/events.mjs";
 import { renderSettingsTab } from "../ui/renderSettings.mjs";
+import {
+  getProviderWarmRemainingMs,
+  isProviderWarm,
+  getNextWarmExpiryDelayMs,
+} from "../ui/store.mjs";
 import { renderTestTab, resolveTestEffectiveModel } from "../ui/renderTest.mjs";
 import { renderStatsTab } from "../ui/renderStats.mjs";
 import { getOpenCodeSubgroup, buildModelPickerData } from "../ui/modelCatalog.mjs";
@@ -288,5 +293,97 @@ test('[GW-UNIT-25] Model picker: clicking search input inside modal does not tri
   } finally {
     if (prevDoc === undefined) delete globalThis.document;
     else globalThis.document = prevDoc;
+  }
+});
+
+test('[GW-UNIT-26] Warm provider dot timing & 2-column Settings sections across all 9 languages', () => {
+  const esc = (s) => String(s ?? '');
+  const ico = (name) => `<svg data-ico="${name}"></svg>`;
+  const t0 = 1_700_000_000_000;
+
+  // 1. Warm remaining TTL calculation without polling providers
+  const warmState = {
+    lang: 'ru',
+    selectedProvider: 'opencode',
+    warmPoolSyncedAt: t0,
+    warmPool: {
+      enabled: true,
+      ttlMs: 300_000,
+      active: [
+        { provider: 'opencode', ready: true, idleMs: 60_000, ttlMs: 300_000 },
+        { provider: 'codex', ready: false, idleMs: 10_000, ttlMs: 300_000 },
+      ],
+    },
+    providers: [
+      { id: 'opencode', label: 'OpenCode', installed: true },
+      { id: 'codex', label: 'Codex', installed: true },
+    ],
+    config: { warmPool: { enabled: true, ttlMs: 300_000 }, providers: {} },
+  };
+
+  assert.equal(getProviderWarmRemainingMs(warmState, 'opencode', t0), 240_000);
+  assert.equal(isProviderWarm(warmState, 'opencode', t0 + 100_000), true);
+  assert.equal(isProviderWarm(warmState, 'opencode', t0 + 240_000), false);
+  assert.equal(isProviderWarm(warmState, 'codex', t0), false);
+  assert.equal(getNextWarmExpiryDelayMs(warmState, t0), 240_120);
+  assert.equal(getNextWarmExpiryDelayMs(warmState, t0 + 250_000), null);
+
+  // 2. renderProvidersTab highlights warm provider with .prov-dot.is-warm and reverts when expired
+  const liveWarmHtml = renderProvidersTab({
+    state: { ...warmState, warmPoolSyncedAt: Date.now() },
+    esc,
+    ico,
+  });
+  assert.ok(liveWarmHtml.includes('prov-dot is-warm'));
+
+  const expiredWarmHtml = renderProvidersTab({
+    state: { ...warmState, warmPoolSyncedAt: Date.now() - 400_000 },
+    esc,
+    ico,
+  });
+  assert.ok(!expiredWarmHtml.includes('prov-dot is-warm'));
+  assert.ok(expiredWarmHtml.includes('prov-dot is-on'));
+
+  // 3. Two-column Settings renders sidebar + 4 distinct sections
+  const baseSettings = {
+    lang: 'ru',
+    paused: false,
+    autostart: { supported: true, enabled: true },
+    providers: [{ id: 'opencode', label: 'OpenCode', installed: true }],
+    config: { fallback: { enabled: false, chain: ['', '', ''] }, warmPool: { enabled: false, ttlMs: 300_000 } },
+    network: { pendingOrigins: [{ origin: 'http://192.168.1.5:3000', ip: '192.168.1.5', count: 1 }] },
+  };
+
+  const ifaceHtml = renderSettingsTab({ state: { ...baseSettings, settingsSection: 'interface' }, esc, ico });
+  assert.ok(ifaceHtml.includes('split-sidebar'));
+  assert.ok(ifaceHtml.includes('data-field="langSelect"'));
+  assert.ok(ifaceHtml.includes('settings-pending-count'));
+
+  const provHtml = renderSettingsTab({ state: { ...baseSettings, settingsSection: 'providers' }, esc, ico });
+  assert.ok(provHtml.includes('data-action="toggle-fallback"'));
+  assert.ok(provHtml.includes('data-action="toggle-warm-pool"'));
+
+  const secHtml = renderSettingsTab({ state: { ...baseSettings, settingsSection: 'security' }, esc, ico });
+  assert.ok(secHtml.includes('data-field="apiKeyInput"'));
+  assert.ok(secHtml.includes('data-action="toggle-allow-lan"'));
+  assert.ok(secHtml.includes('data-field="corsOriginInput"'));
+
+  const ctrlHtml = renderSettingsTab({ state: { ...baseSettings, settingsSection: 'control' }, esc, ico });
+  assert.ok(ctrlHtml.includes('data-action="toggle-autostart"'));
+  assert.ok(ctrlHtml.includes('data-action="toggle-accept-requests"'));
+  assert.ok(ctrlHtml.includes('data-action="restart"'));
+
+  // 4. All 9 languages contain new i18n keys
+  const newKeys = [
+    'providerWarmTitle',
+    'settingsGroupInterface',
+    'settingsGroupProviders',
+    'settingsGroupSecurity',
+    'settingsGroupControl',
+  ];
+  for (const { code } of LANG_OPTIONS) {
+    for (const key of newKeys) {
+      assert.ok(DICT[code]?.[key], `Missing i18n key ${key} for ${code}`);
+    }
   }
 });

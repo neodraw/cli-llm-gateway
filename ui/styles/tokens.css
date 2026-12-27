@@ -16,6 +16,8 @@
   --gw-accent: #18181b;
   --gw-accent-fg: #ffffff;
   --gw-ok: #15803d;
+  --gw-warm: #22c55e;
+  --gw-warm-ring: rgba(34, 197, 94, 0.28);
   --gw-warn: #b45309;
   --gw-danger: #dc2626;
   --gw-backdrop: rgba(24, 24, 27, 0.24);

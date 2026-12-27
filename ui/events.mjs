@@ -6,6 +6,7 @@ import { getProviderDraft, isProviderDirty } from './renderProviders.mjs';
 import { resolveTestEffectiveModel } from './renderTest.mjs';
 import { stripCanonicalPrefixForProvider } from './modelCatalog.mjs';
 import {
+  VALID_SETTINGS_SECTIONS,
   VALID_TABS,
   generateGatewayApiKey,
   getActiveProviderId,
@@ -128,29 +129,37 @@ export function bindDashboardEvents({
     if (action === 'restart') return api.triggerRestart();
     if (action === 'cooldown-warm-pool') return api.cooldownWarmPool();
 
-    if (action === 'toggle-settings') {
-      return guardUnsavedChanges(() => {
-        state.openInfoId = null;
-        state.settingsOpen = !state.settingsOpen;
-        state.apiKeyDraft = null;
-        if (state.settingsOpen && !state.authLocked) {
-          void api.refreshNetwork();
-        }
-        render();
-      });
-    }
-
     if (action === 'tab') {
       const nextTab = btn.dataset.tab;
       if (!VALID_TABS.includes(nextTab)) return;
       return guardUnsavedChanges(() => {
         state.openInfoId = null;
-        state.settingsOpen = false;
         state.tab = nextTab;
         if (nextTab === 'providers') state.mobileProviderDetail = false;
+        if (nextTab === 'settings') {
+          state.mobileSettingsDetail = false;
+          state.apiKeyDraft = null;
+          if (!state.authLocked) void api.refreshNetwork();
+        }
         saveUiState({ tab: state.tab });
         render();
       });
+    }
+
+    if (action === 'select-settings-section') {
+      const sec = btn.dataset.section;
+      if (!VALID_SETTINGS_SECTIONS.includes(sec)) return;
+      state.openInfoId = null;
+      state.settingsSection = sec;
+      state.mobileSettingsDetail = true;
+      saveUiState({ settingsSection: sec });
+      return render();
+    }
+
+    if (action === 'settings-back') {
+      state.openInfoId = null;
+      state.mobileSettingsDetail = false;
+      return render();
     }
 
     if (action === 'select-provider') {

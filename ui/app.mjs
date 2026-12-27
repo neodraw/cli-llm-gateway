@@ -17,6 +17,7 @@ import {
   createGuardUnsavedChanges,
   createInitialState,
   esc,
+  getNextWarmExpiryDelayMs,
   ico,
   saveStoredApiKey,
   saveUiState,
@@ -25,6 +26,18 @@ import {
 const HEALTH_POLL_MS = 15_000;
 const state = createInitialState();
 const root = document.getElementById('app');
+
+function scheduleWarmExpiryRender() {
+  clearTimeout(state.warmExpiryTimer);
+  state.warmExpiryTimer = null;
+  const delayMs = getNextWarmExpiryDelayMs(state);
+  if (delayMs === null) return;
+  state.warmExpiryTimer = setTimeout(() => {
+    state.warmExpiryTimer = null;
+    render();
+    scheduleWarmExpiryRender();
+  }, delayMs);
+}
 
 function showToast(text, isError = false) {
   state.toastText = text;
@@ -39,7 +52,7 @@ function showToast(text, isError = false) {
   state.toastTimer = setTimeout(() => {
     state.toastText = '';
     root.querySelector('.toast')?.classList.remove('is-open');
-  }, 1800);
+  }, isError ? 4500 : 1800);
 }
 
 async function copyText(text) {
@@ -77,8 +90,10 @@ function render() {
       ? t(state.lang, 'statusPaused')
       : t(state.lang, 'statusOnline');
 
-  const currentView = state.settingsOpen ? 'settings' : state.tab;
-  const isSplitView = !state.authLocked && (currentView === 'providers' || currentView === 'models');
+  const currentView = state.tab;
+  const isSplitView =
+    !state.authLocked &&
+    (currentView === 'providers' || currentView === 'models' || currentView === 'settings');
 
   let bodyHtml = '';
   if (state.authLocked) {
@@ -101,7 +116,7 @@ function render() {
         </div>
       </div>
     `;
-  } else if (state.settingsOpen) {
+  } else if (state.tab === 'settings') {
     bodyHtml = renderSettingsTab({ state, esc, ico });
   } else if (state.tab === 'providers') {
     bodyHtml = renderProvidersTab({ state, esc, ico });
@@ -127,11 +142,15 @@ function render() {
   state.lastRenderedView = currentView;
 
   const hasModal = Boolean(state.picker || state.confirmDialog);
+  const isMobileDetail =
+    (currentView === 'providers' && state.mobileProviderDetail) ||
+    (currentView === 'settings' && state.mobileSettingsDetail);
   const bodyClasses = [
     'win-body',
     isSplitView ? 'is-split' : '',
     currentView === 'providers' && !state.authLocked ? 'is-providers-split' : '',
-    currentView === 'providers' && state.mobileProviderDetail ? 'is-mobile-detail' : '',
+    currentView === 'settings' && !state.authLocked ? 'is-settings-split' : '',
+    isMobileDetail ? 'is-mobile-detail' : '',
     currentView === 'models' && !state.authLocked ? 'is-models-split' : '',
     currentView === 'test' && !state.authLocked ? 'is-test' : '',
   ]
@@ -174,22 +193,30 @@ function render() {
             title="${esc(t(state.lang, 'refreshTitle'))}"
             aria-label="${esc(t(state.lang, 'refreshTitle'))}"
           >${ico('refresh', 16)}</button>
-          <button
-            class="icon-btn ${state.settingsOpen ? 'is-active' : ''}"
-            type="button"
-            data-action="toggle-settings"
-            title="${esc(t(state.lang, 'tabSettings'))}"
-            aria-label="${esc(t(state.lang, 'tabSettings'))}"
-            aria-pressed="${state.settingsOpen ? 'true' : 'false'}"
-          >${ico('sliders', 16)}</button>
         </div>
       </header>
 
       <nav class="tabs" role="tablist">
-        <button class="tab-btn ${!state.settingsOpen && state.tab === 'providers' ? 'is-active' : ''}" type="button" role="tab" data-action="tab" data-tab="providers">${esc(t(state.lang, 'tabProviders'))}</button>
-        <button class="tab-btn ${!state.settingsOpen && state.tab === 'models' ? 'is-active' : ''}" type="button" role="tab" data-action="tab" data-tab="models">${esc(t(state.lang, 'tabModels'))}</button>
-        <button class="tab-btn ${!state.settingsOpen && state.tab === 'test' ? 'is-active' : ''}" type="button" role="tab" data-action="tab" data-tab="test">${esc(t(state.lang, 'tabTest'))}</button>
-        <button class="tab-btn ${!state.settingsOpen && state.tab === 'stats' ? 'is-active' : ''}" type="button" role="tab" data-action="tab" data-tab="stats">${esc(t(state.lang, 'tabStats'))}</button>
+        <button class="tab-btn ${state.tab === 'providers' ? 'is-active' : ''}" type="button" role="tab" aria-selected="${state.tab === 'providers' ? 'true' : 'false'}" data-action="tab" data-tab="providers">
+          <span class="tab-btn-ico" aria-hidden="true">${ico('plug', 14)}</span>
+          <span>${esc(t(state.lang, 'tabProviders'))}</span>
+        </button>
+        <button class="tab-btn ${state.tab === 'models' ? 'is-active' : ''}" type="button" role="tab" aria-selected="${state.tab === 'models' ? 'true' : 'false'}" data-action="tab" data-tab="models">
+          <span class="tab-btn-ico" aria-hidden="true">${ico('cpu', 14)}</span>
+          <span>${esc(t(state.lang, 'tabModels'))}</span>
+        </button>
+        <button class="tab-btn ${state.tab === 'test' ? 'is-active' : ''}" type="button" role="tab" aria-selected="${state.tab === 'test' ? 'true' : 'false'}" data-action="tab" data-tab="test">
+          <span class="tab-btn-ico" aria-hidden="true">${ico('message-square', 14)}</span>
+          <span>${esc(t(state.lang, 'tabTest'))}</span>
+        </button>
+        <button class="tab-btn ${state.tab === 'stats' ? 'is-active' : ''}" type="button" role="tab" aria-selected="${state.tab === 'stats' ? 'true' : 'false'}" data-action="tab" data-tab="stats">
+          <span class="tab-btn-ico" aria-hidden="true">${ico('bar-chart', 14)}</span>
+          <span>${esc(t(state.lang, 'tabStats'))}</span>
+        </button>
+        <button class="tab-btn tab-btn-settings ${state.tab === 'settings' ? 'is-active' : ''}" type="button" role="tab" aria-selected="${state.tab === 'settings' ? 'true' : 'false'}" data-action="tab" data-tab="settings" title="${esc(t(state.lang, 'tabSettings'))}" aria-label="${esc(t(state.lang, 'tabSettings'))}">
+          <span class="tab-btn-ico" aria-hidden="true">${ico('sliders', 14)}</span>
+          <span class="tab-btn-label">${esc(t(state.lang, 'tabSettings'))}</span>
+        </button>
       </nav>
 
       <div class="${bodyClasses}">${bodyHtml}</div>
@@ -241,6 +268,7 @@ const api = createGatewayApi({
   saveUiState,
   saveStoredApiKey,
   uiStoreKey: UI_STORE_KEY,
+  onWarmPoolUpdated: scheduleWarmExpiryRender,
 });
 
 const { sendTestMessage } = createTestChatRunner({
@@ -248,6 +276,9 @@ const { sendTestMessage } = createTestChatRunner({
   root,
   apiFetch: api.apiFetch,
   render,
+  onAfterResponse: () => {
+    void api.pollHealth();
+  },
 });
 
 const guardUnsavedChanges = createGuardUnsavedChanges(state, render);

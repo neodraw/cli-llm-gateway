@@ -5,7 +5,8 @@ import { getProviderDraft, isProviderDirty } from './renderProviders.mjs';
 
 export const UI_STORE_KEY = 'cli_llm_gateway_ui_v1';
 export const API_KEY_STORE_KEY = 'cli_llm_gateway_api_key_v1';
-export const VALID_TABS = ['providers', 'models', 'test', 'stats'];
+export const VALID_TABS = ['providers', 'models', 'test', 'stats', 'settings'];
+export const VALID_SETTINGS_SECTIONS = ['interface', 'providers', 'security', 'control'];
 
 export function loadStoredApiKey() {
   try {
@@ -31,6 +32,7 @@ export function loadUiState() {
     lang: detectBrowserLang(),
     selectedProvider: null,
     selectedModelSource: null,
+    settingsSection: 'interface',
     testModel: 'auto',
     testCustomModel: '',
     testReasoning: '',
@@ -41,6 +43,9 @@ export function loadUiState() {
     const parsed = JSON.parse(raw);
     const validLang = LANG_OPTIONS.some((o) => o.code === parsed.lang) ? parsed.lang : detectBrowserLang();
     const tab = VALID_TABS.includes(parsed.tab) ? parsed.tab : 'providers';
+    const settingsSection = VALID_SETTINGS_SECTIONS.includes(parsed.settingsSection)
+      ? parsed.settingsSection
+      : 'interface';
     const selectedProvider =
       typeof parsed.selectedProvider === 'string'
         ? parsed.selectedProvider
@@ -52,6 +57,7 @@ export function loadUiState() {
       lang: validLang,
       selectedProvider,
       selectedModelSource: typeof parsed.selectedModelSource === 'string' ? parsed.selectedModelSource : null,
+      settingsSection,
       testModel: typeof parsed.testModel === 'string' && parsed.testModel.trim() ? parsed.testModel : 'auto',
       testCustomModel: typeof parsed.testCustomModel === 'string' ? parsed.testCustomModel : '',
       testReasoning: typeof parsed.testReasoning === 'string' ? parsed.testReasoning : '',
@@ -96,11 +102,15 @@ export function createInitialState() {
   const persisted = loadUiState();
   return {
     tab: persisted.tab,
-    settingsOpen: false,
     lang: persisted.lang,
     selectedProvider: persisted.selectedProvider,
     expandedProvider: persisted.selectedProvider,
     mobileProviderDetail: false,
+    settingsSection: persisted.settingsSection,
+    mobileSettingsDetail: false,
+    warmPool: null,
+    warmPoolSyncedAt: 0,
+    warmExpiryTimer: null,
     showMissingProviders: false,
     installMethodByProvider: {},
     providerDrafts: {},
@@ -161,10 +171,39 @@ export function updateProviderDraft(state, providerId, patch) {
   state.providerDrafts[providerId] = { ...current, ...patch };
 }
 
+export function getProviderWarmRemainingMs(state, providerId, now = Date.now()) {
+  if (!providerId || !state?.warmPool) return 0;
+  if (state.config?.warmPool && state.config.warmPool.enabled === false) return 0;
+  const active = Array.isArray(state.warmPool.active) ? state.warmPool.active : [];
+  const entry = active.find((a) => a && a.provider === providerId && a.ready !== false);
+  if (!entry) return 0;
+  const ttlMs = Number(entry.ttlMs) || Number(state.warmPool.ttlMs) || 0;
+  if (ttlMs <= 0) return 0;
+  const idleMs = Math.max(0, Number(entry.idleMs) || 0);
+  const syncedAt = Number(state.warmPoolSyncedAt) || now;
+  const elapsedSinceSync = Math.max(0, now - syncedAt);
+  return Math.max(0, ttlMs - idleMs - elapsedSinceSync);
+}
+
+export function isProviderWarm(state, providerId, now = Date.now()) {
+  return getProviderWarmRemainingMs(state, providerId, now) > 0;
+}
+
+export function getNextWarmExpiryDelayMs(state, now = Date.now()) {
+  const active = Array.isArray(state?.warmPool?.active) ? state.warmPool.active : [];
+  let minMs = Infinity;
+  for (const entry of active) {
+    if (!entry?.provider) continue;
+    const rem = getProviderWarmRemainingMs(state, entry.provider, now);
+    if (rem > 0 && rem < minMs) minMs = rem;
+  }
+  return Number.isFinite(minMs) ? minMs + 120 : null;
+}
+
 export function createGuardUnsavedChanges(state, render) {
   return function guardUnsavedChanges(nextAction) {
     const activeId = getActiveProviderId(state);
-    if (!state.settingsOpen && state.tab === 'providers' && activeId && isProviderDirty(state, activeId)) {
+    if (state.tab === 'providers' && activeId && isProviderDirty(state, activeId)) {
       state.confirmDialog = {
         title: t(state.lang, 'confirmLeaveTitle'),
         message: t(state.lang, 'confirmLeaveText'),

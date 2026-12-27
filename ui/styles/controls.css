@@ -83,6 +83,79 @@
   cursor: pointer;
 }
 
+@supports (appearance: base-select) {
+  .select,
+  .select::picker(select) {
+    appearance: base-select;
+  }
+
+  .select {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gw-sp-8);
+    padding-right: var(--gw-sp-12);
+    background-image: none;
+  }
+
+  .select::picker-icon {
+    content: "";
+    width: 14px;
+    height: 14px;
+    margin-left: auto;
+    flex-shrink: 0;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat center / 14px 14px;
+    transition: transform 140ms ease;
+  }
+
+  .select:open::picker-icon {
+    transform: rotate(180deg);
+  }
+
+  .select::picker(select) {
+    border: 1px solid var(--gw-border);
+    border-radius: var(--gw-radius-md);
+    background: var(--gw-bg);
+    box-shadow: var(--gw-shadow-pop);
+    padding: var(--gw-sp-4);
+    margin-top: var(--gw-sp-4);
+    min-width: anchor-size(width);
+    max-height: 280px;
+    overflow-y: auto;
+    color: var(--gw-text-strong);
+  }
+
+  .select option {
+    display: flex;
+    align-items: center;
+    gap: var(--gw-sp-8);
+    padding: var(--gw-sp-8) var(--gw-sp-12);
+    border-radius: var(--gw-radius-sm);
+    font-size: var(--gw-fs-13);
+    font-weight: var(--gw-fw-reg);
+    color: var(--gw-text-strong);
+    cursor: pointer;
+  }
+
+  .select option:hover,
+  .select option:focus-visible {
+    background: var(--gw-surface);
+    outline: none;
+  }
+
+  .select option:checked {
+    background: var(--gw-surface);
+    font-weight: var(--gw-fw-semi);
+  }
+
+  .select option::checkmark {
+    content: "";
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2318181b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") no-repeat center / 14px 14px;
+  }
+}
+
 /* Toggle Switch */
 .switch {
   position: relative;
