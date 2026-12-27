@@ -387,3 +387,57 @@ test('[GW-UNIT-26] Warm provider dot timing & 2-column Settings sections across 
     }
   }
 });
+
+test('[GW-UNIT-24] header and settings API key copy actions copy saved state.apiKey', () => {
+  const listeners = new Map();
+  const root = {
+    addEventListener(type, fn) {
+      listeners.set(type, fn);
+    },
+    querySelector() {
+      return null;
+    },
+  };
+  const copied = [];
+  const state = {
+    apiKey: 'gw-header-copy-test-key-0123456789',
+    apiKeyDraft: null,
+    apiKeyFromEnv: false,
+    config: { apiKey: '' },
+    openInfoId: null,
+  };
+  const prevDocument = globalThis.document;
+  globalThis.document = { addEventListener() {} };
+  try {
+    bindDashboardEvents({
+      root,
+      state,
+      api: {},
+      render() {},
+      copyText(val) {
+        copied.push(val);
+      },
+      sendTestMessage() {},
+      guardUnsavedChanges(fn) {
+        fn();
+      },
+    });
+  } finally {
+    globalThis.document = prevDocument;
+  }
+
+  const click = listeners.get('click');
+  const makeTarget = (action) => ({
+    closest(sel) {
+      if (sel === '[data-action]') return { tagName: 'BUTTON', dataset: { action } };
+      return null;
+    },
+  });
+
+  click({ target: makeTarget('copy-header-api-key') });
+  click({ target: makeTarget('copy-api-key') });
+  assert.deepEqual(copied, [
+    'gw-header-copy-test-key-0123456789',
+    'gw-header-copy-test-key-0123456789',
+  ]);
+});

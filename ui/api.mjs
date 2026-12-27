@@ -423,6 +423,24 @@ export function createGatewayApi({
     }
   }
 
+  async function clearStats() {
+    try {
+      const res = await apiFetch('/v1/admin/stats/clear', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error('clear_stats_failed');
+      state.stats = json.stats || null;
+      state.statsSelectedDate = null;
+      render();
+      showToast(t(state.lang, 'statsClearedToast'));
+    } catch {
+      showToast(t(state.lang, 'errorSave'), true);
+    }
+  }
+
   return {
     apiFetch,
     pollHealth,
@@ -438,6 +456,7 @@ export function createGatewayApi({
     saveFallbackConfig,
     saveWarmPoolConfig,
     cooldownWarmPool,
+    clearStats,
     refreshNetwork,
     saveAllowLan,
     approveOrigin: (origin) => mutateOrigin('/v1/admin/network/origins/approve', origin),

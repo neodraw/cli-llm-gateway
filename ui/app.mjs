@@ -83,6 +83,9 @@ function render() {
   const endpointUrl = `${rawOrigin}/v1`;
   const endpointDisplay = endpointUrl.replace(/^https?:\/\//, '');
   const endpointCopied = state.copiedId === endpointUrl;
+  const headerApiKey = !state.authLocked ? String(state.apiKey || '').trim() : '';
+  const headerApiKeyCopied = Boolean(headerApiKey) && state.copiedId === headerApiKey;
+  const headerApiKeyTitle = `${t(state.lang, 'settingsApiKeyLabel')}: ${t(state.lang, 'settingsApiKeyCopy')}`;
   const healthClass = !state.online ? 'is-offline' : state.paused ? 'is-paused' : '';
   const healthTitle = !state.online
     ? t(state.lang, 'statusOffline')
@@ -127,7 +130,7 @@ function render() {
   } else if (state.tab === 'test') {
     bodyHtml = renderTestTab({ state, esc, ico });
   } else {
-    bodyHtml = renderStatsTab({ state, esc });
+    bodyHtml = renderStatsTab({ state, esc, ico });
   }
 
   const activeEl = document.activeElement;
@@ -165,22 +168,41 @@ function render() {
             <span class="win-title-ico" aria-hidden="true">${ico('bot', 18)}</span>
             <span>${esc(t(state.lang, 'title'))}</span>
           </div>
-          <button
-            class="win-endpoint ${endpointCopied ? 'is-copied' : ''}"
-            type="button"
-            data-action="copy-endpoint"
-            data-url="${esc(endpointUrl)}"
-            title="${esc(t(state.lang, 'copyEndpointTitle'))}"
-          >
-            <span class="health-dot ${healthClass}" title="${esc(healthTitle)}"></span>
-            <span class="win-endpoint-url">${esc(endpointDisplay)}</span>
-            <span class="win-endpoint-ico">${ico(endpointCopied ? 'check' : 'copy', 14)}</span>
-          </button>
+          <div class="win-head-pills">
+            <button
+              class="win-endpoint ${endpointCopied ? 'is-copied' : ''}"
+              type="button"
+              data-action="copy-endpoint"
+              data-url="${esc(endpointUrl)}"
+              title="${esc(t(state.lang, 'copyEndpointTitle'))}"
+            >
+              <span class="health-dot ${healthClass}" title="${esc(healthTitle)}"></span>
+              <span class="win-endpoint-url">${esc(endpointDisplay)}</span>
+              <span class="win-endpoint-ico">${ico(endpointCopied ? 'check' : 'copy', 14)}</span>
+            </button>
+            ${
+              headerApiKey
+                ? `
+                  <button
+                    class="win-endpoint win-apikey ${headerApiKeyCopied ? 'is-copied' : ''}"
+                    type="button"
+                    data-action="copy-header-api-key"
+                    title="${esc(headerApiKeyTitle)}"
+                    aria-label="${esc(headerApiKeyTitle)}"
+                  >
+                    <span class="win-endpoint-ico" aria-hidden="true">${ico('key', 13)}</span>
+                    <span class="win-endpoint-url win-apikey-mask">••••••</span>
+                    <span class="win-endpoint-ico">${ico(headerApiKeyCopied ? 'check' : 'copy', 14)}</span>
+                  </button>
+                `
+                : ''
+            }
+          </div>
         </div>
         <div class="win-actions">
           <a
             class="icon-btn"
-            href="https://github.com"
+            href="https://github.com/neodraw/cli-llm-gateway"
             target="_blank"
             rel="noopener noreferrer"
             title="GitHub"

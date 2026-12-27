@@ -377,11 +377,11 @@ export const MODEL_PRESETS = Object.freeze([
   }),
   Object.freeze({
     id: 'free:agy-hydrogen',
-    aliases: Object.freeze(['agy-hydrogen', 'agy:hydrogen', 'gemini-4-hydrogen-medium']),
+    aliases: Object.freeze(['agy-hydrogen', 'agy:hydrogen', 'gemini-4-hydrogen-low', 'hydrogen-low']),
     provider: 'antigravity',
-    model: 'gemini-4-hydrogen-medium',
+    model: 'gemini-4-hydrogen-low',
     tier: 'free',
-    description: 'Antigravity CLI — Gemini 4 Hydrogen (Medium, available on Free tier)',
+    description: 'Antigravity CLI — Gemini 4 Hydrogen (Low, fast default on Free tier)',
   }),
   Object.freeze({
     id: 'free:kiro-qwen',

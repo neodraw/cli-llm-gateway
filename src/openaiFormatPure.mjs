@@ -116,3 +116,93 @@ export function isReasoningUnsupportedError(errorMessage = '') {
     msg,
   );
 }
+
+export function normalizeDebugMode(raw) {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'all' || val === '1' || val === 'true') return 'all';
+  if (val === 'errors' || val === 'error') return 'errors';
+  return 'off';
+}
+
+export function sanitizeApiErrorMessage(message = '', { maxLength = 500 } = {}) {
+  let s = String(message || '')
+    // Strip ANSI escape sequences.
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
+    // Redact local user home directories (macOS, Linux, Windows).
+    .replace(/\/Users\/[^/\s:'"`]+/g, '~')
+    .replace(/\/home\/[^/\s:'"`]+/g, '~')
+    .replace(/[A-Za-z]:\\Users\\[^\\\s:'"`]+/g, '~')
+    // Redact OS temp directories.
+    .replace(/\/var\/folders\/[^\s:'"`]+/g, '<tmp>')
+    .replace(/\/tmp\/cli-gw-[^\s:'"`]+/g, '<tmp>')
+    .replace(/\r\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (maxLength > 0 && s.length > maxLength) {
+    s = `${s.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
+  }
+  return s;
+}
+
+function extractFirstJsonObject(text) {
+  const start = text.indexOf('{');
+  if (start === -1) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return text.slice(start, i + 1);
+      }
+    }
+  }
+  return null;
+}
+
+export function normalizeJsonObjectContent(raw = '') {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return trimmed;
+
+  // Strip surrounding markdown code fence (```json ... ``` or ``` ... ```).
+  const fenceMatch = trimmed.match(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i);
+  const candidate = fenceMatch ? fenceMatch[1].trim() : trimmed;
+
+  try {
+    const parsed = JSON.parse(candidate);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return candidate;
+    }
+  } catch {
+    // Fall through to balanced object extraction.
+  }
+
+  const extracted = extractFirstJsonObject(candidate);
+  if (extracted) {
+    try {
+      const parsed = JSON.parse(extracted);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return extracted;
+      }
+    } catch {
+      // Fall back to candidate as-is.
+    }
+  }
+  return candidate;
+}

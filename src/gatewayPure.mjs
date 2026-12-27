@@ -57,4 +57,7 @@ export {
   formatOpenAiCompletion,
   formatSseChunk,
   isReasoningUnsupportedError,
+  normalizeDebugMode,
+  normalizeJsonObjectContent,
+  sanitizeApiErrorMessage,
 } from './openaiFormatPure.mjs';

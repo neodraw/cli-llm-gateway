@@ -12,8 +12,11 @@ import {
   getEffectiveAvailableMap,
   isReasoningUnsupportedError,
   isValidModelId,
+  normalizeDebugMode,
+  normalizeJsonObjectContent,
   parseMessages,
   resolveRoute,
+  sanitizeApiErrorMessage,
 } from './gatewayPure.mjs';
 
 function writeSseHeaders(res, corsHeaders = null) {
@@ -37,7 +40,7 @@ async function runAttemptWithReasoningFallback({ attempt, runOnce, canRetry }) {
         result,
         reasoningFallback: {
           requested: attempt.reasoningEffort,
-          reason: firstMsg.slice(0, 240),
+          reason: sanitizeApiErrorMessage(firstMsg, { maxLength: 240 }),
         },
       };
     }
@@ -60,13 +63,32 @@ export async function executeChatCompletion({
   sendJson,
   corsHeaders = null,
   abortController: externalAbortController = null,
+  debugMode: rawDebugMode = 'off',
+  debugLogger = null,
 }) {
+  const debugMode = normalizeDebugMode(rawDebugMode);
+  const emitDebug = (entry) => {
+    if (debugMode === 'off') return;
+    if (debugMode === 'errors' && entry.ok) return;
+    const payload = { ts: new Date().toISOString(), ...entry };
+    if (typeof debugLogger === 'function') {
+      debugLogger(payload);
+    } else {
+      console.error(`[cli-llm-gateway][debug] ${JSON.stringify(payload)}`);
+    }
+  };
+
   if (body?.model !== undefined && body?.model !== null && typeof body.model !== 'string') {
     return sendJson(res, 400, {
       error: { message: 'Invalid model identifier', type: 'invalid_request_error', status: 400 },
     });
   }
   const parsedRaw = parseMessages(body);
+  if (parsedRaw.responseFormatError) {
+    return sendJson(res, 400, {
+      error: { message: parsedRaw.responseFormatError, type: 'invalid_request_error', status: 400 },
+    });
+  }
   if (parsedRaw.rawModel && !isValidModelId(parsedRaw.rawModel)) {
     return sendJson(res, 400, {
       error: { message: 'Invalid model identifier', type: 'invalid_request_error', status: 400 },
@@ -134,8 +156,10 @@ export async function executeChatCompletion({
     const t0 = Date.now();
     let streamedChars = 0;
 
+    const wantJsonObject = parsedRaw.responseFormat === 'json_object' || parsedRaw.responseFormat === 'json_schema';
     const useLiveStream =
       isStream &&
+      !wantJsonObject &&
       Boolean(CLI_PROVIDERS[attempt.provider]?.supportsStreaming) &&
       attemptProvCfg.streaming !== false;
 
@@ -179,7 +203,8 @@ export async function executeChatCompletion({
         throw new Error(`${attempt.provider} returned empty response`);
       }
 
-      const finalUsage = ensureEstimatedUsage(result.usage, attemptParsed.combinedPrompt, result.content);
+      const finalContent = wantJsonObject ? normalizeJsonObjectContent(result.content) : result.content;
+      const finalUsage = ensureEstimatedUsage(result.usage, attemptParsed.combinedPrompt, finalContent);
       const resolvedModelName = result.model || attempt.model || 'default';
       const gatewayMeta = reasoningFallback ? { reasoning_fallback: reasoningFallback } : null;
 
@@ -187,8 +212,8 @@ export async function executeChatCompletion({
         const finalModel = `${attempt.provider}:${resolvedModelName}`;
         if (!res.writableEnded) {
           ensureSseHeaders();
-          if (streamedChars === 0 && result.content) {
-            res.write(formatSseChunk({ id: completionId, model: finalModel, content: result.content }));
+          if (streamedChars === 0 && finalContent) {
+            res.write(formatSseChunk({ id: completionId, model: finalModel, content: finalContent }));
           }
           res.write(
             formatSseChunk({
@@ -204,14 +229,29 @@ export async function executeChatCompletion({
         }
       }
 
+      const elapsedMs = Date.now() - t0;
       stats.record({
         provider: attempt.provider,
         model: resolvedModelName,
         ok: true,
         status: 200,
-        ms: Date.now() - t0,
+        ms: elapsedMs,
         usage: finalUsage,
         telemetry: result.telemetry,
+      });
+      emitDebug({
+        ok: true,
+        provider: attempt.provider,
+        model: resolvedModelName,
+        status: 200,
+        ms: elapsedMs,
+        stream: isStream,
+        responseFormat: parsedRaw.responseFormat || 'text',
+        warmPool: Boolean(warmPool && effectiveWarmCfg.enabled),
+        promptChars: attemptParsed.combinedPrompt.length,
+        responseChars: String(finalContent || '').length,
+        images: parsedRaw.images.length,
+        usage: finalUsage,
       });
 
       if (isStream) return;
@@ -222,22 +262,36 @@ export async function executeChatCompletion({
           id: completionId,
           provider: attempt.provider,
           model: resolvedModelName,
-          content: result.content,
+          content: finalContent,
           usage: finalUsage,
           gatewayMeta,
         }),
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const status = classifyCliErrorStatus(msg);
-      lastError = { msg, status };
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const safeMsg = sanitizeApiErrorMessage(rawMsg);
+      const status = classifyCliErrorStatus(rawMsg);
+      const elapsedMs = Date.now() - t0;
+      lastError = { msg: safeMsg || 'CLI execution failed', status };
       stats.record({
         provider: attempt.provider,
         model: attempt.model || 'default',
         ok: false,
         status,
-        ms: Date.now() - t0,
-        error: msg,
+        ms: elapsedMs,
+        error: safeMsg,
+      });
+      emitDebug({
+        ok: false,
+        provider: attempt.provider,
+        model: attempt.model || 'default',
+        status,
+        ms: elapsedMs,
+        stream: isStream,
+        responseFormat: parsedRaw.responseFormat || 'text',
+        warmPool: Boolean(warmPool && effectiveWarmCfg.enabled),
+        toolMode: attemptProvCfg.toolMode || 'pure',
+        error: rawMsg.slice(0, 1200),
       });
       if (headersSent || abortController.signal.aborted) break;
     }

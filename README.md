@@ -1,13 +1,19 @@
 # CLI LLM Gateway
 
+**English** | [中文](./README.zh.md) | [日本語](./README.ja.md) | [한국어](./README.ko.md) | [Español](./README.es.md) | [Deutsch](./README.de.md) | [Français](./README.fr.md) | [Português](./README.pt.md) | [Русский](./README.ru.md)
+
 ![Node.js >= 18](https://img.shields.io/badge/node-%3E%3D18-339933?style=flat-square&logo=node.js&logoColor=white)
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-0-111827?style=flat-square)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-4b5563?style=flat-square)
 ![License: MIT](https://img.shields.io/badge/license-MIT-2563eb?style=flat-square)
 
-Zero-dependency local **CLI → OpenAI** HTTP gateway and minimalist web dashboard (Node.js 18+).
+Zero-dependency **local OpenAI-compatible HTTP gateway (CLI → OpenAI API proxy)** and minimalist web dashboard for Node.js 18+.
 
-Routes standard OpenAI `/v1/chat/completions` requests (including SSE streaming and base64 images) to locally installed and authenticated AI CLI tools — **without storing or passing API keys**.
+Use your locally installed and authenticated AI CLI tools — **Claude Code, Codex CLI, OpenCode, Kilo Code, Cursor CLI, Kiro CLI, Mistral Vibe, and Antigravity CLI** — through a single standard OpenAI `/v1/chat/completions` endpoint (SSE streaming, `response_format: { type: "json_object" }`, reasoning effort, base64 images) **without storing or passing provider API keys**.
+
+**Ideal for:** pet projects, local widgets, personal Telegram/Discord bots, Obsidian plugins, Open WebUI, and roleplay frontends like **SillyTavern** — built for fast, sandboxed LLM completions rather than autonomous coding-agent sessions.
+
+> **Near-IDE speed via Warm Mode (enabled by default):** unlike naive CLI wrappers that spawn a cold process on every request, the built-in Warm Worker Pool keeps 7 of 8 CLIs warm in the background (with automatic idle cooldown) — so response latency stays comparable to working directly inside your IDE or an open CLI session, with minimal gateway overhead.
 
 ![CLI LLM Gateway overview](./assets/overview.svg)
 
@@ -41,6 +47,48 @@ Open the built-in minimalist dashboard in your browser:
 - **Dashboard UI:** `http://127.0.0.1:11435/ui` (9 languages: EN, ZH, JA, KO, ES, DE, FR, PT, RU)
 - **OpenAI Base URL:** `http://127.0.0.1:11435/v1` (API Key: leave empty or pass `local`)
 
+## Usage Examples
+
+### `curl` (including strict JSON output)
+
+```bash
+curl http://127.0.0.1:11435/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "auto",
+    "response_format": { "type": "json_object" },
+    "messages": [{ "role": "user", "content": "Return {\"status\":\"ok\"} as JSON" }]
+  }'
+```
+
+### Python (`openai` SDK)
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:11435/v1", api_key="local")
+resp = client.chat.completions.create(
+    model="claude/haiku",
+    messages=[{"role": "user", "content": "Summarize local-first architecture in 2 sentences."}],
+)
+print(resp.choices[0].message.content)
+```
+
+### Node.js (`fetch`)
+
+```js
+const res = await fetch('http://127.0.0.1:11435/v1/chat/completions', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    model: 'free:opencode',
+    messages: [{ role: 'user', content: 'Hello from Node.js!' }],
+  }),
+});
+const data = await res.json();
+console.log(data.choices[0].message.content);
+```
+
 ## Model Routing (`POST /v1/chat/completions`)
 
 Pass any model directly with a `<provider>/<model>` prefix (zero heuristic rewriting), a curated preset, or `auto`:
@@ -55,7 +103,7 @@ Pass any model directly with a `<provider>/<model>` prefix (zero heuristic rewri
 | `mistral/mistral-5-0-nano` *(or `vibe/...`)* | `mistral` | `mistral-5-0-nano` |
 | `claude/haiku`, `claude/sonnet`, `claude/opus` | `claudecode` | `haiku` / `sonnet` / `opus` |
 | `codex/gpt-6-luna` | `codex` | `gpt-6-luna` |
-| `agy/gemini-4-hydrogen-medium` | `antigravity` | `gemini-4-hydrogen-medium` |
+| `agy/gemini-4-hydrogen-low` | `antigravity` | `gemini-4-hydrogen-low` |
 | `free:opencode`, `free:kilo`, `free:cursor`, `free:kiro-qwen`, `free:mistral`, `cheap:haiku`, `flagship:opus` | preset | preset target model |
 | `auto` / `default` | first enabled & installed CLI | provider default (or configured in `/ui`) |
 
@@ -71,21 +119,23 @@ Pass a reasoning level via any of three channels (highest priority first):
 
 Supported levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Translated to each CLI's native flag (`opencode` / `kilo` `--variant`, `claude` / `kiro` / `codex` `--effort`, `vibe` `--thinking`; `antigravity` encodes effort directly in the model ID). If a model rejects the chosen level, the gateway automatically retries once without the reasoning flag.
 
-## Warm Worker Pool (3–5× Faster TTFT)
+## Warm Mode (Near-IDE Response Speed)
 
-Enabled by default (`WARM_POOL_ENABLED=1`, 5-minute idle TTL), the gateway keeps CLI workers warm across **7 of 8 providers** to eliminate cold-start runtime overhead, with automatic idle cooldown and fail-safe fallback to standard cold spawn on any error:
+Naive CLI-to-HTTP wrappers suffer from a 5–10s cold-start penalty on every call (re-launching the CLI runtime, reloading configs, and re-establishing auth/TLS).
 
-| Provider | Warm Mechanism | Cold TTFT | Warm TTFT | Speedup |
-|---|---|---:|---:|---:|
-| **Kilo Code** (`kilo`) | Persistent `kilo serve` + direct local HTTP API | 13 502 ms | **3 061 ms** | **4.41×** |
-| **Codex CLI** (`codex`) | Persistent `codex app-server` (JSON-RPC 2.0, fresh `thread/start` per request) | 6 341 ms | **1 518 ms** | **4.18×** |
-| **OpenCode** (`opencode`) | Persistent `opencode serve` + direct local HTTP API | 8 110 ms | **2 171 ms** | **3.74×** |
-| **Claude Code** (`claudecode`) | Pre-warmed standby (`stream-json`, 1 process = 1 request) | 3 015 ms | **829 ms** | **3.64×** |
-| **Antigravity CLI** (`antigravity`) | Pre-warmed standby (`agy --input-format stream-json`) | 26 606 ms | **15 507 ms** | **1.72×** |
-| **Mistral Vibe** (`mistral`) | Pre-warmed standby (`vibe -p --output streaming`) | 9 267 ms | **5 624 ms** | **1.65×** |
-| **Cursor** (`cursor`) | Pre-warmed standby (`agent -p --output-format stream-json`) | 5 637 ms | **4 366 ms** | **1.29×** |
+**Warm Mode** is enabled by default (`WARM_POOL_ENABLED=1`, 5-minute idle TTL) across **7 of 8 providers**. It keeps local CLI daemons or pre-warmed standby processes ready in the background so subsequent requests respond at **nearly the same speed as working directly inside your IDE or interactive CLI**, with minimal overhead — plus automatic idle cooldown and fail-safe fallback to cold spawn on any error:
 
-Configure TTL (`5 min` / `15 min` / `30 min`), cool down workers on demand, or disable for conservative cold-spawn mode in `/ui` → **Settings** (or via `POST /v1/config` / `POST /v1/admin/warm-pool/cooldown`).
+| Provider | Warm Mechanism | Cold Spawn TTFT | Warm Mode TTFT |
+|---|---|---:|---:|
+| **Claude Code** (`claudecode`) | Pre-warmed standby (`stream-json`, 1 process = 1 request) | 3 015 ms | **829 ms** |
+| **Codex CLI** (`codex`) | Persistent `codex app-server` (JSON-RPC 2.0, fresh `thread/start` per request) | 6 341 ms | **1 518 ms** |
+| **OpenCode** (`opencode`) | Persistent `opencode serve` + direct local HTTP API | 8 110 ms | **2 171 ms** |
+| **Kilo Code** (`kilo`) | Persistent `kilo serve` + direct local HTTP API | 13 502 ms | **3 061 ms** |
+| **Cursor** (`cursor`) | Pre-warmed standby (`agent -p --output-format stream-json`) | 5 637 ms | **4 366 ms** |
+| **Mistral Vibe** (`mistral`) | Pre-warmed standby (`vibe -p --output streaming`) | 9 267 ms | **5 624 ms** |
+| **Antigravity CLI** (`antigravity`) | Pre-warmed standby (`agy --input-format stream-json`, low reasoning) | 8 100 ms | **5 300 ms** |
+
+Configure idle TTL (`5 min` / `15 min` / `30 min`), cool down workers on demand, or switch to conservative cold-spawn mode in `/ui` → **Settings** (or via `POST /v1/config` / `POST /v1/admin/warm-pool/cooldown`).
 
 ## Isolation, Tool Modes & Security
 
@@ -143,6 +193,7 @@ After resetting, restart the running gateway (`node src/server.mjs install` on m
 | `GATEWAY_API_KEY` | *(empty)* | Optional API key (`Authorization: Bearer <key>` or `x-api-key` for all `/v1/*` routes; can also be set in `/ui` → Settings) |
 | `GATEWAY_ALLOWED_ORIGINS` | *(empty)* | Comma-separated explicit browser CORS origins (can also be approved in `/ui` → Settings) |
 | `GATEWAY_MAX_CONCURRENT` | `4` | Maximum concurrent CLI requests before returning HTTP 429 |
+| `DEBUG_MODE` | `off` | Diagnostic logging to stderr: `off`, `errors` (failed requests), or `all` (every request; never logs API keys or base64 data) |
 | `TIMEOUT_MS` | `180000` | Per-request CLI timeout (ms) |
 | `WARM_POOL_ENABLED` | `1` *(enabled)* | Enable/disable Warm Worker Pool (`0` / `false` forces cold spawn) |
 | `WARM_POOL_TTL_MS` | `300000` | Warm worker idle cooldown TTL in ms (30 000 – 3 600 000) |
@@ -153,9 +204,12 @@ After resetting, restart the running gateway (`node src/server.mjs install` on m
 | `MODELS_CACHE_PATH` | `~/.config/cli-llm-gateway/models-cache.json` | Persistent cache of fetched live CLI models |
 | `CLI_GW_<NAME>_BIN` | *(binary name)* | Override binary path (`CLI_GW_OPENCODE_BIN`, `CLI_GW_CLAUDE_BIN`, `CLI_GW_KIRO_BIN`, `CLI_GW_CODEX_BIN`, `CLI_GW_MISTRAL_BIN`, `CLI_GW_AGY_BIN`, `CLI_GW_KILO_BIN`, `CLI_GW_CURSOR_BIN`) |
 
-## Personal Use & ToS Notice
+## Personal Use & Fair Use Notice
 
-This project is a **personal local adapter** bound to `127.0.0.1` for your own already-authenticated CLI tools. It does not bypass authentication, quotas, or billing. Do **not** expose the port to the internet, share a single CLI session across multiple users, or use it as a commercial proxy. Always review the Terms of Service of your CLI providers.
+This project is a **personal local adapter** bound to `127.0.0.1` for your own already-authenticated CLI tools. It does not bypass authentication, quotas, or billing.
+
+- **Fair Use:** intended strictly for personal local workflows (pet projects, bots, widgets, roleplay UIs). Do **not** expose the port to the public internet, resell or share subscriptions across multiple users, or abuse provider free tiers.
+- Always review and follow the Terms of Service of your CLI providers.
 
 ## License
 

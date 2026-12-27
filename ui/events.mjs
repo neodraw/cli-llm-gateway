@@ -1,5 +1,6 @@
 // Delegated DOM event handlers for the dashboard (click, change, input, keyboard).
 
+import { t } from './i18n.mjs';
 import { MODELS_CHUNK_SIZE } from './renderModels.mjs';
 import { PICKER_CHUNK_SIZE } from './modelPicker.mjs';
 import { getProviderDraft, isProviderDirty } from './renderProviders.mjs';
@@ -66,6 +67,9 @@ export function bindDashboardEvents({
     if (action === 'picker-filter') {
       if (state.picker) {
         state.picker.filterProvider = btn.dataset.provider || '';
+        if (state.picker.mode === 'test') {
+          state.lastTestPickerProvider = state.picker.filterProvider;
+        }
         state.picker.limits = {};
         render();
       }
@@ -115,7 +119,7 @@ export function bindDashboardEvents({
           mode: 'test',
           providerId: null,
           currentValue: current,
-          filterProvider: '',
+          filterProvider: state.lastTestPickerProvider || '',
           query: '',
           limits: {},
         };
@@ -123,6 +127,19 @@ export function bindDashboardEvents({
       render();
       root.querySelector('[data-field="pickerSearch"]')?.focus();
       return;
+    }
+
+    if (action === 'stats-clear') {
+      state.confirmDialog = {
+        title: t(state.lang, 'statsClearConfirmTitle'),
+        message: t(state.lang, 'statsClearConfirmText'),
+        cancelLabel: t(state.lang, 'closeBtn'),
+        confirmLabel: t(state.lang, 'statsClearConfirmBtn'),
+        onConfirm: () => {
+          api.clearStats();
+        },
+      };
+      return render();
     }
 
     if (action === 'refresh') return api.fetchAll({ refresh: true });
@@ -269,8 +286,13 @@ export function bindDashboardEvents({
       state.apiKeyDraft = generateGatewayApiKey();
       return render();
     }
+    if (action === 'copy-header-api-key') {
+      const val = String(state.apiKey || '').trim();
+      if (val) copyText(val);
+      return;
+    }
     if (action === 'copy-api-key') {
-      const saved = state.apiKeyFromEnv ? state.apiKey : (state.config?.apiKey || '');
+      const saved = state.apiKey || state.config?.apiKey || '';
       const val = (state.apiKeyDraft !== null ? state.apiKeyDraft : saved).trim();
       if (val) copyText(val);
       return;

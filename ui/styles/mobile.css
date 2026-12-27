@@ -31,9 +31,14 @@
     margin-left: auto;
   }
 
-  .win-endpoint {
+  .win-head-pills {
     order: 3;
     flex-basis: 100%;
+    flex-wrap: wrap;
+    gap: var(--gw-sp-8) var(--gw-sp-16);
+  }
+
+  .win-endpoint {
     width: fit-content;
     background: transparent;
     padding: 0;

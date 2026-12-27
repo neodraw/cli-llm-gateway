@@ -4,15 +4,24 @@
   "description": "Zero-dependency local OpenAI-compatible HTTP gateway and minimalist dashboard for local AI CLI tools (OpenCode, Claude Code, Kiro, Codex, Antigravity, Mistral Vibe, Kilo Code, Cursor).",
   "type": "module",
   "license": "MIT",
+  "author": "neodraw",
+  "homepage": "https://github.com/neodraw/cli-llm-gateway#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/neodraw/cli-llm-gateway.git"
+  },
+  "bugs": {
+    "url": "https://github.com/neodraw/cli-llm-gateway/issues"
+  },
   "bin": {
     "cli-llm-gateway": "./src/server.mjs"
   },
   "files": [
     "src/",
     "ui/",
-    "launchd/",
-    "install-launchd.sh",
+    "assets/",
     "README.md",
+    "README.*.md",
     "LICENSE"
   ],
   "engines": {
@@ -35,17 +44,25 @@
   },
   "keywords": [
     "openai",
+    "openai-api",
+    "openai-compatible",
     "llm",
+    "llm-gateway",
+    "local-llm",
     "gateway",
     "proxy",
-    "opencode",
+    "cli",
     "claude-code",
-    "kiro",
     "codex",
-    "antigravity",
-    "mistral-vibe",
+    "opencode",
     "kilo-code",
     "cursor",
+    "kiro",
+    "mistral-vibe",
+    "antigravity",
+    "sillytavern",
+    "open-webui",
+    "zero-dependency",
     "local-first"
   ]
 }

@@ -64,6 +64,13 @@
   color: var(--gw-text-strong);
 }
 
+.win-head-pills {
+  display: flex;
+  align-items: center;
+  gap: var(--gw-sp-8);
+  min-width: 0;
+}
+
 .win-endpoint {
   display: inline-flex;
   align-items: center;
@@ -76,6 +83,14 @@
   min-width: 0;
   max-width: 100%;
   transition: background 140ms ease, color 140ms ease;
+}
+
+.win-apikey {
+  flex-shrink: 0;
+}
+
+.win-apikey-mask {
+  letter-spacing: 0.08em;
 }
 
 .win-endpoint:hover {
@@ -434,16 +449,17 @@
 }
 
 .toast {
-  position: absolute;
+  position: fixed;
   top: var(--gw-sp-12);
   left: 50%;
   transform: translate(-50%, -8px);
-  z-index: 80;
-  max-width: calc(100% - var(--gw-sp-32));
+  z-index: 120;
+  max-width: min(420px, calc(100vw - var(--gw-sp-32)));
   padding: var(--gw-sp-8) var(--gw-sp-16);
-  border-radius: var(--gw-radius-lg);
+  border-radius: var(--gw-radius-pill);
   background: var(--gw-accent);
   color: var(--gw-accent-fg);
+  box-shadow: var(--gw-shadow-pop);
   font-size: var(--gw-fs-12);
   font-weight: var(--gw-fw-semi);
   text-align: center;

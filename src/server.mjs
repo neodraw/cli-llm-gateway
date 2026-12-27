@@ -312,6 +312,8 @@ export function createGatewayHandler({
   host: gatewayHost = DEFAULT_HOST,
   port: gatewayPort = DEFAULT_PORT,
   allowedOrigins: allowedOriginsOption = process.env.GATEWAY_ALLOWED_ORIGINS || '',
+  debugMode = process.env.DEBUG_MODE || 'off',
+  debugLogger = null,
 } = {}) {
   const envApiKey = String(envApiKeyOption || '').trim();
   const allowedOriginSet = parseAllowedOrigins(allowedOriginsOption);
@@ -731,6 +733,15 @@ export function createGatewayHandler({
       }
     }
 
+    if (pathname === '/v1/admin/stats/clear' && req.method === 'POST') {
+      try {
+        const snapshot = await stats.clear();
+        return replyJson(200, { ok: true, stats: snapshot });
+      } catch (err) {
+        return replyJson(500, { error: { message: err.message } });
+      }
+    }
+
     if (pathname === '/v1/admin/warm-pool/cooldown' && req.method === 'POST') {
       try {
         const body = await readJson(req);
@@ -801,7 +812,8 @@ export function createGatewayHandler({
 
     if (pathname === '/v1/admin/autostart') {
       if (req.method === 'GET') {
-        return sendJson(res, 200, { ok: true, ...autostartApi.getAutostartStatus() });
+        const { file: _file, ...pubStatus } = autostartApi.getAutostartStatus() || {};
+        return sendJson(res, 200, { ok: true, ...pubStatus });
       }
       if (req.method === 'POST') {
         try {
@@ -810,7 +822,8 @@ export function createGatewayHandler({
           const status = enable
             ? await autostartApi.installAutostart({ serverPath: __filename, port: DEFAULT_PORT })
             : await autostartApi.uninstallAutostart();
-          return sendJson(res, 200, { ok: true, ...status });
+          const { file: _file, ...pubStatus } = status || {};
+          return sendJson(res, 200, { ok: true, ...pubStatus });
         } catch (err) {
           return sendJson(res, 500, { error: { message: err.message } });
         }
@@ -895,7 +908,7 @@ export function createGatewayHandler({
         ok: true,
         checkedAt: det.checkedAt,
         available: PROVIDER_IDS.filter((id) => eff[id]),
-        providers: Object.values(det.details),
+        providers: Object.values(det.details).map(({ binPath: _bp, ...pub }) => pub),
       });
     }
 
@@ -988,6 +1001,8 @@ export function createGatewayHandler({
         sendJson: (r, status, payload) => sendJson(r, status, payload, corsHeaders),
         corsHeaders,
         abortController,
+        debugMode,
+        debugLogger,
       });
     } finally {
       activeChatRequests -= 1;
@@ -1038,7 +1053,7 @@ if (isMain) {
     console.log('  cli-llm-gateway --help           Show this help');
     console.log('');
     console.log('Environment variables:');
-    console.log('  GATEWAY_HOST=127.0.0.1   PORT=11435   TIMEOUT_MS=180000   GATEWAY_API_KEY=...   GATEWAY_MAX_CONCURRENT=4');
+    console.log('  GATEWAY_HOST=127.0.0.1   PORT=11435   TIMEOUT_MS=180000   GATEWAY_API_KEY=...   GATEWAY_MAX_CONCURRENT=4   DEBUG_MODE=off');
     process.exit(0);
   }
   if (subcmd === 'show-key') {

@@ -5,6 +5,8 @@ import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
 
+import { sanitizeApiErrorMessage } from './openaiFormatPure.mjs';
+
 function dayKeyOf(iso) {
   const d = iso ? new Date(iso) : new Date();
   if (Number.isNaN(d.getTime())) return new Date().toISOString().slice(0, 10);
@@ -117,7 +119,7 @@ export function createStatsStore(statsLogPath) {
         cacheWriteTokens: Number(entry.telemetry?.cacheWriteTokens || 0),
         reasoningTokens: Number(entry.telemetry?.reasoningTokens || 0),
         costUsd: roundUsd(entry.telemetry?.costUsd || 0),
-        ...(entry.error ? { error: String(entry.error).slice(0, 200) } : {}),
+        ...(entry.error ? { error: sanitizeApiErrorMessage(entry.error, { maxLength: 200 }) } : {}),
       };
       applyEntry(normalized);
       if (statsLogPath) {
@@ -180,11 +182,20 @@ export function createStatsStore(statsLogPath) {
         ok: true,
         startedAt,
         uptimeSec: Math.round((Date.now() - startedAtMs) / 1000),
-        statsLogPath: statsLogPath || null,
+        persisted: Boolean(statsLogPath),
         totals,
         daily,
         providers: byProvider,
       };
+    },
+
+    async clear() {
+      for (const k of Object.keys(byProvider)) delete byProvider[k];
+      for (const k of Object.keys(byDay)) delete byDay[k];
+      if (statsLogPath) {
+        await fs.rm(statsLogPath, { force: true }).catch(() => {});
+      }
+      return this.snapshot();
     },
   };
 }

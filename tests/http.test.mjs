@@ -13,7 +13,9 @@ import {
   extractStreamDelta,
   formatCanonicalModelId,
   isReasoningUnsupportedError,
+  normalizeDebugMode,
   normalizeGatewayConfig,
+  normalizeJsonObjectContent,
   parseAntigravityModelsOutput,
   parseCodexModelsCache,
   parseKiroModelsOutput,
@@ -24,6 +26,7 @@ import {
   parseProviderFromChatPath,
   parseProviderFromModelsPath,
   resolveRoute,
+  sanitizeApiErrorMessage,
 } from "../src/gatewayPure.mjs";
 import {
   buildExtendedPath,
@@ -1056,4 +1059,105 @@ test('[GW-SEC-05] Section 9.2: approved cross-origin website cannot access /v1/c
     headers: auth,
   });
   assert.equal(noOriginAdmin.status, 200);
+});
+
+test('[GW-UNIT-27] response_format json_object/json_schema, DEBUG_MODE (off/errors/all), and P.11 API error/path sanitization', async () => {
+  // 1. Pure helpers: normalizeJsonObjectContent, normalizeDebugMode, sanitizeApiErrorMessage
+  assert.equal(normalizeJsonObjectContent('```json\n{"ok":true,"n":1}\n```'), '{"ok":true,"n":1}');
+  assert.equal(normalizeJsonObjectContent('Sure! Here is JSON:\n{"a":"b","nested":{"c":2}}\nDone.'), '{"a":"b","nested":{"c":2}}');
+  assert.equal(normalizeDebugMode(''), 'off');
+  assert.equal(normalizeDebugMode('errors'), 'errors');
+  assert.equal(normalizeDebugMode('ALL'), 'all');
+
+  const dirtyErr = '\u001b[31mFailed at /Users/alice/.config/secret and /tmp/cli-gw-abc123/img.png and C:\\Users\\bob\\file.txt\u001b[0m';
+  const cleanErr = sanitizeApiErrorMessage(dirtyErr);
+  assert.ok(!cleanErr.includes('/Users/alice'));
+  assert.ok(!cleanErr.includes('/tmp/cli-gw-abc123'));
+  assert.ok(!cleanErr.includes('C:\\Users\\bob'));
+  assert.ok(!cleanErr.includes('\u001b'));
+  assert.ok(cleanErr.includes('~/.config/secret'));
+  assert.ok(cleanErr.includes('<tmp>'));
+  assert.ok(sanitizeApiErrorMessage('x'.repeat(800), { maxLength: 500 }).length <= 500);
+
+  // 2. HTTP: response_format json_object (sync + stream), validation (400), DEBUG_MODE, and redacted /v1/cli + /v1/stats
+  const debugEvents = [];
+  let failNext = false;
+  let capturedPrompt = '';
+  const handler = createGatewayHandler({
+    detectFn: () => ({
+      map: { opencode: true },
+      details: {
+        opencode: { id: 'opencode', bin: 'opencode', installed: true, binPath: '/Users/alice/.local/bin/opencode', supportsStreaming: true },
+      },
+      checkedAt: '2026-12-28T00:00:00.000Z',
+    }),
+    runCliFn: async ({ parsed }) => {
+      capturedPrompt = parsed.combinedPrompt;
+      if (failNext) {
+        throw new Error('CLI crashed reading /Users/alice/private/key.pem');
+      }
+      return {
+        content: '```json\n{"answer": 42}\n```',
+        model: 'opencode/default',
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+      };
+    },
+    statsLogPath: null,
+    configPath: null,
+    apiKey: '',
+    debugMode: 'all',
+    debugLogger: (ev) => debugEvents.push(ev),
+  });
+
+  // Invalid response_format -> 400
+  const badRf = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/chat/completions',
+    body: { model: 'auto', response_format: { type: 'xml' }, messages: [{ role: 'user', content: 'hi' }] },
+  });
+  assert.equal(badRf.status, 400);
+
+  // Valid json_object (sync) strips markdown fences and injects JSON instruction
+  const jsonSync = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/chat/completions',
+    body: { model: 'auto', response_format: { type: 'json_object' }, messages: [{ role: 'user', content: 'hi' }] },
+  });
+  assert.equal(jsonSync.status, 200);
+  assert.equal(jsonSync.json().choices[0].message.content, '{"answer": 42}');
+  assert.match(capturedPrompt, /Respond ONLY with a single valid JSON object/);
+
+  // Valid json_object (stream) buffers & emits clean JSON
+  const jsonStream = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/chat/completions',
+    body: { model: 'auto', stream: true, response_format: { type: 'json_object' }, messages: [{ role: 'user', content: 'hi' }] },
+  });
+  assert.equal(jsonStream.status, 200);
+  assert.match(jsonStream.text, /\\"answer\\": 42/);
+  assert.ok(!jsonStream.text.includes('```json'));
+
+  // Error response sanitizes local home path; debug log still receives raw error
+  failNext = true;
+  const errRes = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/chat/completions',
+    body: { model: 'auto', messages: [{ role: 'user', content: 'hi' }] },
+  });
+  assert.equal(errRes.status, 502);
+  assert.ok(!errRes.json().error.message.includes('/Users/alice'));
+  assert.ok(errRes.json().error.message.includes('~/private/key.pem'));
+
+  assert.equal(debugEvents.length, 3);
+  assert.equal(debugEvents[0].ok, true);
+  assert.equal(debugEvents[0].responseFormat, 'json_object');
+  assert.equal(debugEvents[2].ok, false);
+  assert.ok(debugEvents[2].error.includes('/Users/alice/private/key.pem'));
+
+  // /v1/cli omits binPath and /v1/stats omits statsLogPath
+  const cliRes = (await invokeHandler(handler, { url: '/v1/cli' })).json();
+  assert.equal(cliRes.providers[0].binPath, undefined);
+  const statsRes = (await invokeHandler(handler, { url: '/v1/stats' })).json();
+  assert.equal(statsRes.statsLogPath, undefined);
+  assert.equal(statsRes.persisted, false);
 });

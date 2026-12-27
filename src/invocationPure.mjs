@@ -61,6 +61,36 @@ export function parseMessages(body = {}) {
     }
   }
 
+  let responseFormat = '';
+  let responseFormatError = '';
+  if (safeBody.response_format !== undefined && safeBody.response_format !== null) {
+    if (typeof safeBody.response_format !== 'object' || Array.isArray(safeBody.response_format)) {
+      responseFormatError = 'Invalid response_format: expected an object with a type field';
+    } else {
+      const rfType = String(safeBody.response_format.type || '').trim().toLowerCase();
+      if (rfType === '' || rfType === 'text') {
+        responseFormat = '';
+      } else if (rfType === 'json_object') {
+        responseFormat = 'json_object';
+        systemParts.push(
+          'Respond ONLY with a single valid JSON object. Do not wrap the JSON in markdown code fences or add any text outside the JSON object.',
+        );
+      } else if (rfType === 'json_schema') {
+        responseFormat = 'json_schema';
+        const schemaObj = safeBody.response_format.json_schema?.schema;
+        const schemaNote =
+          schemaObj && typeof schemaObj === 'object'
+            ? `\nFollow this JSON Schema strictly:\n${JSON.stringify(schemaObj)}`
+            : '';
+        systemParts.push(
+          `Respond ONLY with a single valid JSON object. Do not wrap the JSON in markdown code fences or add any text outside the JSON object.${schemaNote}`,
+        );
+      } else {
+        responseFormatError = `Unsupported response_format.type "${rfType}" (supported: text, json_object, json_schema)`;
+      }
+    }
+  }
+
   const systemPrompt = systemParts.join('\n\n').trim();
   let conversationPrompt = '';
 
@@ -93,6 +123,8 @@ export function parseMessages(body = {}) {
     stream: Boolean(safeBody.stream),
     rawModel: cleanRawModel,
     reasoningEffort,
+    responseFormat,
+    responseFormatError,
   };
 }
 

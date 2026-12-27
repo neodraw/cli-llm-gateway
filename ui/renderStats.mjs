@@ -23,7 +23,7 @@ function formatUsd(val) {
   return `$${n.toFixed(2)}`;
 }
 
-export function renderStatsTab({ state, esc }) {
+export function renderStatsTab({ state, esc, ico }) {
   const totals = state.stats?.totals || {
     requests: 0,
     totalTokens: 0,
@@ -34,19 +34,8 @@ export function renderStatsTab({ state, esc }) {
     rateLimits429: 0,
   };
 
-  const metaParts = [];
-  if (totals.cacheReadTokens > 0) {
-    metaParts.push(`${t(state.lang, 'metaCacheHits')} ${formatCompactNum(totals.cacheReadTokens)}`);
-  }
-  if (totals.reasoningTokens > 0) {
-    metaParts.push(`${t(state.lang, 'metaReasoning')} ${formatCompactNum(totals.reasoningTokens)}`);
-  }
-  if (totals.savedUsd > 0) {
-    metaParts.push(`${t(state.lang, 'metaSaved')} ${formatUsd(totals.savedUsd)}`);
-  }
-  const metaLineHtml = metaParts.length
-    ? `<div class="stats-meta-line">${esc(metaParts.join(' · '))}</div>`
-    : '';
+  // Temporarily hidden until unified per-model pricing & cross-provider cache accounting are added.
+  const metaLineHtml = '';
 
   const metric = state.statsMetric === 'tokens' ? 'tokens' : 'requests';
   const daily = Array.isArray(state.stats?.daily) ? state.stats.daily : [];
@@ -187,17 +176,27 @@ export function renderStatsTab({ state, esc }) {
 
     <div class="stats-chart-head">
       <span class="section-title" style="margin-bottom:0">${esc(t(state.lang, 'chartTitle7d'))}</span>
-      ${renderSegmentedControl({
-        action: 'stats-metric',
-        dataKey: 'metric',
-        value: metric,
-        ariaLabel: t(state.lang, 'chartTitle7d'),
-        esc,
-        options: [
-          { value: 'requests', label: t(state.lang, 'statsMetricRequests') },
-          { value: 'tokens', label: t(state.lang, 'statsMetricTokens') },
-        ],
-      })}
+      <div class="stats-chart-tabs">
+        ${renderSegmentedControl({
+          action: 'stats-metric',
+          dataKey: 'metric',
+          value: metric,
+          ariaLabel: t(state.lang, 'chartTitle7d'),
+          esc,
+          options: [
+            { value: 'requests', label: t(state.lang, 'statsMetricRequests') },
+            { value: 'tokens', label: t(state.lang, 'statsMetricTokens') },
+          ],
+        })}
+      </div>
+      <button
+        class="icon-btn stats-clear-btn"
+        type="button"
+        data-action="stats-clear"
+        title="${esc(t(state.lang, 'statsClearBtn'))}"
+        aria-label="${esc(t(state.lang, 'statsClearBtn'))}"
+        ${!totals.requests ? 'disabled' : ''}
+      >${ico ? ico('trash', 16) : ''}</button>
     </div>
 
     <div class="stats-bars">${barsHtml}</div>
