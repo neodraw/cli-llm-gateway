@@ -193,6 +193,7 @@ export function buildInvocation(
     toolMode = 'pure',
     allowUserConfigs = false,
     streaming = Boolean(parsed?.stream),
+    promptViaStdin = false,
   } = {},
 ) {
   const spec = CLI_PROVIDERS[provider];
@@ -255,6 +256,23 @@ export function buildInvocation(
   }
 
   if (provider === 'antigravity') {
+    if (promptViaStdin) {
+      const args = [
+        '--input-format',
+        'stream-json',
+        '--output-format',
+        'stream-json',
+        '--sandbox',
+        '--mode',
+        'plan',
+      ];
+      if (model) args.push('--model', model);
+      const stdinData = `${JSON.stringify({
+        event: 'user',
+        message: { content: parsed.combinedPrompt || '' },
+      })}\n`;
+      return { bin, args, stdinData };
+    }
     const imgHint =
       imagePaths.length > 0 ? `\n\nAttached image files:\n${imagePaths.map((p) => `- ${p}`).join('\n')}` : '';
     const args = [
@@ -318,6 +336,9 @@ export function buildInvocation(
     if (streaming) args.push('--stream-partial-output');
     args.push('--mode', 'ask');
     if (model) args.push('--model', model);
+    if (promptViaStdin) {
+      return { bin, args, stdinData: parsed.combinedPrompt };
+    }
     args.push('--', parsed.combinedPrompt);
     return { bin, args };
   }

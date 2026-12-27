@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 
 import { createWarmPool } from '../src/warmPool.mjs';
 import { createGatewayHandler } from '../src/server.mjs';
-import { normalizeGatewayConfig, parseMessages } from '../src/gatewayPure.mjs';
+import { buildInvocation, buildKiloEnv, normalizeGatewayConfig, parseMessages } from '../src/gatewayPure.mjs';
 import { renderTestTab } from '../ui/renderTest.mjs';
 import { invokeHandler } from './helpers.mjs';
 
@@ -1002,4 +1002,194 @@ test('[WP-09] unsupported reasoning retry attaches x_gateway.reasoning_fallback 
   });
   assert.match(html, /class="test-msg-warn"/);
   assert.match(html, /off → default/);
+});
+
+// ---------------------------------------------------------------------------
+// 10. Warm pool isolation parity with cold path across all 7 warm providers (Audit 9.1)
+// ---------------------------------------------------------------------------
+test('[WP-10] warm pool enforces identical isolation flags and env as cold path for all supported providers', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'wp-iso-'));
+  try {
+    const serveMock = await createMockBin(
+      tmpDir,
+      'mock-serve',
+      `
+const args = process.argv.slice(2);
+const port = Number(args[args.indexOf('--port') + 1]);
+process.stdout.write('server listening on http://127.0.0.1:' + port + '\\n');
+const t = setInterval(() => {}, 1000);
+process.on('SIGTERM', () => { clearInterval(t); process.exit(0); });
+`,
+    );
+    const idleStandby = await createMockBin(
+      tmpDir,
+      'mock-standby',
+      'const t = setInterval(() => {}, 1000); process.on("SIGTERM", () => { clearInterval(t); process.exit(0); });\n',
+    );
+    const codexMock = await createMockBin(
+      tmpDir,
+      'mock-codex',
+      `
+let buf = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buf += chunk;
+  let nl;
+  while ((nl = buf.indexOf('\\n')) >= 0) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.method === 'initialize') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'mock' } }) + '\\n');
+    } else if (msg.method === 'thread/start') {
+      globalThis.__lastThreadParams = msg.params;
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'thr-1' } } }) + '\\n');
+    } else if (msg.method === 'turn/start') {
+      const tid = msg.params.threadId;
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 'turn-1' } } }) + '\\n');
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { threadId: tid, delta: JSON.stringify(globalThis.__lastThreadParams || {}) } }) + '\\n');
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: tid, turn: { id: 'turn-1', status: 'completed' } } }) + '\\n');
+    }
+  }
+});
+`,
+    );
+
+    const spawned = [];
+    const scriptMap = {
+      'mock-kilo': serveMock,
+      'mock-opencode': serveMock,
+      'mock-mistral': idleStandby,
+      'mock-cursor': idleStandby,
+      'mock-agy': idleStandby,
+      'mock-claude': idleStandby,
+      'mock-codex': codexMock,
+    };
+    const recordingSpawn = (bin, args, opts) => {
+      spawned.push({ bin, args: [...args], env: { ...(opts?.env || {}) }, cwd: opts?.cwd });
+      return spawn(process.execPath, [scriptMap[bin], ...args], opts);
+    };
+
+    const mockFetch = async (url, opts = {}) => {
+      const u = new URL(url);
+      if (u.pathname === '/session' && opts.method === 'POST') {
+        return { ok: true, status: 200, json: async () => ({ id: 'ses-iso' }) };
+      }
+      if (opts.method === 'DELETE') {
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      if (u.pathname.endsWith('/message') && opts.method === 'POST') {
+        return { ok: true, status: 200, json: async () => ({ info: {}, parts: [{ type: 'text', text: 'ok' }] }) };
+      }
+      return { ok: false, status: 404, text: async () => 'not found' };
+    };
+
+    const pool = createWarmPool({
+      spawnFn: recordingSpawn,
+      fetchFn: mockFetch,
+      runColdFn: async () => ({ content: 'cold', usage: null, model: 'test', telemetry: null }),
+      serveReadyTimeoutMs: 5000,
+      codexInitTimeoutMs: 5000,
+    });
+
+    const parsed = parseMessages({ messages: [{ role: 'user', content: 'hi' }] });
+    try {
+      // 1. Kilo serve: --pure + buildKiloEnv deny config + server passwords
+      await pool.run(
+        { provider: 'kilo', binPath: 'mock-kilo', parsed, toolMode: 'pure', allowUserConfigs: false, extendedPath: process.env.PATH, timeoutMs: 5000 },
+        { enabled: true, ttlMs: 60_000 },
+      );
+      const kiloRec = spawned.find((s) => s.bin === 'mock-kilo');
+      assert.ok(kiloRec, 'kilo daemon should have spawned');
+      assert.ok(kiloRec.args.includes('--pure'), 'kilo serve must pass --pure when allowUserConfigs=false');
+      const expectedKiloEnv = buildKiloEnv({ toolMode: 'pure', allowUserConfigs: false });
+      assert.equal(kiloRec.env.KILO_CONFIG_CONTENT, expectedKiloEnv.KILO_CONFIG_CONTENT);
+      assert.equal(kiloRec.env.OPENCODE_CONFIG_CONTENT, expectedKiloEnv.OPENCODE_CONFIG_CONTENT);
+      assert.equal(kiloRec.env.KILO_DISABLE_CLAUDE_CODE, '1');
+      assert.equal(kiloRec.env.OPENCODE_DISABLE_CLAUDE_CODE, '1');
+      assert.ok(kiloRec.env.KILO_SERVER_PASSWORD && kiloRec.env.OPENCODE_SERVER_PASSWORD);
+
+      // 2. OpenCode serve: deny config + server password
+      await pool.run(
+        { provider: 'opencode', binPath: 'mock-opencode', parsed, toolMode: 'pure', allowUserConfigs: false, extendedPath: process.env.PATH, timeoutMs: 5000 },
+        { enabled: true, ttlMs: 60_000 },
+      );
+      const ocRec = spawned.find((s) => s.bin === 'mock-opencode');
+      assert.ok(ocRec);
+      assert.equal(JSON.parse(ocRec.env.OPENCODE_CONFIG_CONTENT).permission['*'], 'deny');
+      assert.equal(ocRec.env.OPENCODE_DISABLE_CLAUDE_CODE, '1');
+      assert.ok(ocRec.env.OPENCODE_SERVER_PASSWORD);
+
+      // 3. Mistral standby (even with toolMode='safe-web'!): must match cold pure restrictions
+      await pool.run(
+        { provider: 'mistral', binPath: 'mock-mistral', parsed, toolMode: 'safe-web', allowUserConfigs: false, streaming: true, extendedPath: process.env.PATH, timeoutMs: 5000 },
+        { enabled: true, ttlMs: 60_000 },
+      );
+      await new Promise((r) => setTimeout(r, 80));
+      const mistralRec = spawned.find((s) => s.bin === 'mock-mistral');
+      const mistralCold = buildInvocation('mistral', parsed, { binOverride: 'mock-mistral', toolMode: 'safe-web', allowUserConfigs: false, streaming: true });
+      assert.ok(mistralRec);
+      assert.deepEqual(mistralRec.args, mistralCold.args);
+      assert.ok(mistralRec.args.includes('--approval-policy'));
+      assert.ok(mistralRec.args.includes('--disabled-tools'));
+      assert.ok(mistralRec.args.includes('--max-turns'));
+
+      // 4. Cursor standby (even with toolMode='safe-web'!): must include --sandbox enabled & --mode ask
+      await pool.run(
+        { provider: 'cursor', binPath: 'mock-cursor', parsed, toolMode: 'safe-web', allowUserConfigs: false, streaming: true, extendedPath: process.env.PATH, timeoutMs: 5000 },
+        { enabled: true, ttlMs: 60_000 },
+      );
+      await new Promise((r) => setTimeout(r, 80));
+      const cursorRec = spawned.find((s) => s.bin === 'mock-cursor');
+      const cursorCold = buildInvocation('cursor', parsed, { binOverride: 'mock-cursor', toolMode: 'safe-web', allowUserConfigs: false, streaming: true, promptViaStdin: true });
+      assert.ok(cursorRec);
+      assert.deepEqual(cursorRec.args, cursorCold.args);
+      assert.equal(cursorRec.args[cursorRec.args.indexOf('--sandbox') + 1], 'enabled');
+      assert.equal(cursorRec.args[cursorRec.args.indexOf('--mode') + 1], 'ask');
+
+      // 5. Antigravity standby (even with toolMode='safe-web'!): must include --sandbox & --mode plan
+      await pool.run(
+        { provider: 'antigravity', binPath: 'mock-agy', parsed, toolMode: 'safe-web', allowUserConfigs: false, extendedPath: process.env.PATH, timeoutMs: 5000 },
+        { enabled: true, ttlMs: 60_000 },
+      );
+      await new Promise((r) => setTimeout(r, 80));
+      const agyRec = spawned.find((s) => s.bin === 'mock-agy');
+      assert.ok(agyRec);
+      assert.ok(agyRec.args.includes('--sandbox'));
+      assert.equal(agyRec.args[agyRec.args.indexOf('--mode') + 1], 'plan');
+
+      // 6. Claude standby: matches cold isolation flags and key separates allowUserConfigs=false vs true
+      await pool.run(
+        { provider: 'claudecode', binPath: 'mock-claude', parsed, toolMode: 'pure', allowUserConfigs: false, extendedPath: process.env.PATH, timeoutMs: 5000 },
+        { enabled: true, ttlMs: 60_000 },
+      );
+      await new Promise((r) => setTimeout(r, 80));
+      const claudeRec = spawned.find((s) => s.bin === 'mock-claude');
+      const claudeCold = buildInvocation('claudecode', parsed, { binOverride: 'mock-claude', toolMode: 'pure', allowUserConfigs: false });
+      assert.ok(claudeRec);
+      assert.deepEqual(claudeRec.args, claudeCold.args);
+      assert.ok(claudeRec.args.includes('--strict-mcp-config'));
+      assert.ok(claudeRec.args.includes('--setting-sources'));
+
+      // 7. Codex app-server: isolated CODEX_HOME (no config.toml) + -c mcp_servers={} + thread webSearch=disabled
+      const cdxRes = await pool.run(
+        { provider: 'codex', binPath: 'mock-codex', parsed, toolMode: 'pure', allowUserConfigs: false, extendedPath: process.env.PATH, timeoutMs: 5000 },
+        { enabled: true, ttlMs: 60_000 },
+      );
+      const codexRec = spawned.find((s) => s.bin === 'mock-codex');
+      assert.ok(codexRec);
+      assert.deepEqual(codexRec.args, ['app-server', '-c', 'mcp_servers={}']);
+      assert.ok(codexRec.env.CODEX_HOME && codexRec.env.CODEX_HOME.startsWith(codexRec.cwd));
+      const threadParams = JSON.parse(cdxRes.content);
+      assert.equal(threadParams.sandbox, 'read-only');
+      assert.equal(threadParams.approvalPolicy, 'never');
+      assert.equal(threadParams.ephemeral, true);
+      assert.equal(threadParams.webSearch, 'disabled');
+    } finally {
+      await pool.shutdown();
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
 });

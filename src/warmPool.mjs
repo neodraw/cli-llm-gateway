@@ -20,6 +20,7 @@ import {
   DEFAULT_WARM_POOL_TTL_MS,
   WARM_POOL_SUPPORTED_PROVIDERS,
   buildInvocation,
+  buildKiloEnv,
   buildOpenCodeEnv,
   extractStreamDelta,
   normalizeToolMode,
@@ -119,6 +120,29 @@ function buildColdStartOptimizationEnv(provider, allowUserConfigs) {
     env.DISABLE_AUTOUPDATER = '1';
   }
   return env;
+}
+
+async function prepareIsolatedCodexHome(runDir) {
+  const isolatedHome = path.join(runDir, 'codex-home');
+  await fs.mkdir(isolatedHome, { recursive: true, mode: 0o700 });
+  const sourceHome =
+    process.env.CODEX_HOME && String(process.env.CODEX_HOME).trim()
+      ? String(process.env.CODEX_HOME).trim()
+      : path.join(os.homedir(), '.codex');
+  const srcAuth = path.join(sourceHome, 'auth.json');
+  const dstAuth = path.join(isolatedHome, 'auth.json');
+  try {
+    await fs.access(srcAuth);
+    try {
+      await fs.symlink(srcAuth, dstAuth);
+    } catch {
+      await fs.copyFile(srcAuth, dstAuth);
+      await fs.chmod(dstAuth, 0o600).catch(() => {});
+    }
+  } catch {
+    // No auth.json in source CODEX_HOME (e.g. API key via env); leave isolatedHome clean.
+  }
+  return isolatedHome;
 }
 
 export function createWarmPool({
@@ -269,12 +293,20 @@ export function createWarmPool({
                 OPENCODE_SERVER_PASSWORD: serverPassword,
               }
             : {
+                ...buildKiloEnv({
+                  toolMode: mode,
+                  allowUserConfigs,
+                }),
                 OPENCODE_SERVER_PASSWORD: serverPassword,
                 KILO_SERVER_PASSWORD: serverPassword,
               };
         const authHeader = `Basic ${Buffer.from(`${provider}:${serverPassword}`).toString('base64')}`;
+        const serveArgs = ['serve', '--hostname', '127.0.0.1', '--port', String(port)];
+        if (provider === 'kilo' && !allowUserConfigs) {
+          serveArgs.push('--pure');
+        }
 
-        const child = spawnFn(bin, ['serve', '--hostname', '127.0.0.1', '--port', String(port)], {
+        const child = spawnFn(bin, serveArgs, {
           cwd: runDir,
           stdio: ['ignore', 'pipe', 'pipe'],
           detached: process.platform !== 'win32',
@@ -504,17 +536,18 @@ export function createWarmPool({
   function buildStandbySpec(provider, params) {
     const bin = params.binPath || CLI_PROVIDERS[provider].bin;
     const mode = normalizeToolMode(params.toolMode);
+    const spec = buildInvocation(provider, params.parsed, {
+      binOverride: bin,
+      model: params.model,
+      reasoningEffort: params.reasoningEffort,
+      toolMode: mode,
+      allowUserConfigs: params.allowUserConfigs,
+      streaming: params.streaming,
+      promptViaStdin: true,
+    });
 
     if (provider === 'claudecode') {
-      const spec = buildInvocation('claudecode', params.parsed, {
-        binOverride: bin,
-        model: params.model,
-        reasoningEffort: params.reasoningEffort,
-        toolMode: mode,
-        allowUserConfigs: params.allowUserConfigs,
-        streaming: params.streaming,
-      });
-      const key = `claudecode|${mode}|${params.model || ''}|${params.reasoningEffort || ''}|${sha12(
+      const key = `claudecode|${mode}|${params.allowUserConfigs ? 'user' : 'iso'}|${params.model || ''}|${params.reasoningEffort || ''}|${sha12(
         params.parsed?.systemPrompt || '',
       )}|${bin}`;
       return {
@@ -527,43 +560,18 @@ export function createWarmPool({
     }
 
     if (provider === 'mistral') {
-      const args = ['-p', '--output', params.streaming ? 'streaming' : 'json'];
-      if (mode === 'pure') args.push('--max-turns', '1');
-      if (params.model) args.push('--model', params.model);
-      if (params.reasoningEffort) {
-        const mapped = params.reasoningEffort === 'minimal' ? 'low' : params.reasoningEffort;
-        args.push('--thinking', mapped);
-      }
-      const key = `mistral|${mode}|${params.model || ''}|${params.reasoningEffort || ''}|${params.streaming ? 's' : 'j'}|${bin}`;
-      return { key, bin, args, stdinData: params.parsed?.combinedPrompt || '', extraEnv: null };
+      const key = `mistral|pure|${params.model || ''}|${params.reasoningEffort || ''}|${params.streaming ? 's' : 'j'}|${bin}`;
+      return { key, bin: spec.bin, args: spec.args, stdinData: spec.stdinData, extraEnv: null };
     }
 
     if (provider === 'cursor') {
-      const args = ['-p', '--trust', '--output-format', params.streaming ? 'stream-json' : 'json'];
-      if (params.streaming) args.push('--stream-partial-output');
-      if (mode === 'pure') args.push('--mode', 'ask');
-      if (params.model) args.push('--model', params.model);
-      const key = `cursor|${mode}|${params.model || ''}|${params.streaming ? 's' : 'j'}|${bin}`;
-      return { key, bin, args, stdinData: params.parsed?.combinedPrompt || '', extraEnv: null };
+      const key = `cursor|pure|${params.model || ''}|${params.streaming ? 's' : 'j'}|${bin}`;
+      return { key, bin: spec.bin, args: spec.args, stdinData: spec.stdinData, extraEnv: null };
     }
 
-    // Antigravity (`agy --input-format stream-json --output-format stream-json`)
-    const args = [
-      '--input-format',
-      'stream-json',
-      '--output-format',
-      'stream-json',
-      '--sandbox',
-      '--mode',
-      'plan',
-    ];
-    if (params.model) args.push('--model', params.model);
-    const stdinData = `${JSON.stringify({
-      event: 'user',
-      message: { content: params.parsed?.combinedPrompt || '' },
-    })}\n`;
+    // Antigravity (`agy --input-format stream-json --output-format stream-json --sandbox --mode plan`)
     const key = `antigravity|plan|${params.model || ''}|${bin}`;
-    return { key, bin, args, stdinData, extraEnv: null };
+    return { key, bin: spec.bin, args: spec.args, stdinData: spec.stdinData, extraEnv: null };
   }
 
   async function spawnStandby(provider, spec, extendedPath, ttlMs) {
@@ -826,14 +834,16 @@ export function createWarmPool({
         }
 
         const runDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cli-gw-warm-cdx-'));
-        // Note: `codex app-server` does not accept `--ignore-user-config` (exec-only flag);
-        // isolation is enforced via empty tmpdir cwd + per-thread sandbox/approvalPolicy/ephemeral.
-        const args = ['app-server'];
+        // `codex app-server` does not accept `--ignore-user-config` (exec-only flag),
+        // so when `!allowUserConfigs` we isolate CODEX_HOME (auth.json only, no config.toml/plugins/skills)
+        // and explicitly override `mcp_servers={}` via `-c`.
+        const args = allowUserConfigs ? ['app-server'] : ['app-server', '-c', 'mcp_servers={}'];
+        const extraEnv = allowUserConfigs ? null : { CODEX_HOME: await prepareIsolatedCodexHome(runDir) };
         const child = spawnFn(bin, args, {
           cwd: runDir,
           stdio: ['pipe', 'pipe', 'pipe'],
           detached: process.platform !== 'win32',
-          env: buildProcessEnv(extendedPath),
+          env: buildProcessEnv(extendedPath, extraEnv),
           ...getSpawnOptionsForBin(bin),
         });
         child.stdin?.on('error', () => {});
@@ -1000,9 +1010,9 @@ export function createWarmPool({
       sandbox: 'read-only',
       approvalPolicy: 'never',
       ephemeral: true,
+      webSearch: normalizeToolMode(params.toolMode) === 'safe-web' ? 'live' : 'disabled',
     };
     if (params.model) threadStartParams.model = params.model;
-    if (params.toolMode === 'safe-web') threadStartParams.webSearch = 'live';
 
     const threadRes = await entry.sendRpc('thread/start', threadStartParams, params.timeoutMs);
     const threadId = threadRes?.thread?.id || threadRes?.threadId || threadRes?.id;

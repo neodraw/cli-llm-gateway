@@ -95,7 +95,26 @@ Every CLI subprocess runs inside an empty temporary directory so local repositor
 - **`allowUserConfigs` (`false` | `true`)** — defaults to `false`, isolating API requests from your personal CLI configs and global MCP servers (`--ignore-user-config` in Codex, `OPENCODE_DISABLE_CLAUDE_CODE=1` and disabled global MCPs in OpenCode). Enable per provider if you explicitly want your local CLI config to apply.
 - **Per-provider `enabled` (`true` | `false`)** — selectively disable an installed provider so it is skipped in routing, fallback chains, and `/v1/models` without uninstalling the CLI.
 - **Per-provider `streaming` (`true` | `false`)** — enabled by default for streaming-capable CLIs (`opencode`, `claudecode`, `antigravity`, `mistral`, `kilo`, `cursor`); can be disabled per provider to force 1-shot JSON mode.
-- **Optional `GATEWAY_API_KEY`** — empty by default for frictionless localhost use. Set via `GATEWAY_API_KEY` env var or `/ui` → **Settings** to require `Authorization: Bearer <key>` or `x-api-key` on all `/v1/*` routes.
+- **Optional `GATEWAY_API_KEY`** — empty by default for frictionless localhost use. Set via `GATEWAY_API_KEY` env var or `/ui` → **Settings** (24+ chars) to require `Authorization: Bearer <key>` or `x-api-key` on all `/v1/*` routes. Required when Wi-Fi / LAN access is enabled.
+
+### API Key Recovery & Reset (Local CLI Only)
+
+If you rotated your API key in another tab or forgot it, recover or reset it directly from your local terminal — **there is no HTTP reset endpoint** (so remote or browser clients can never trigger a reset):
+
+```bash
+# Print the current API key from your local 0600 config.json
+node src/server.mjs show-key
+
+# Generate a fresh 35-char API key (saved with mode 0600)
+node src/server.mjs reset-key
+
+# Clear the API key completely (also disables Wi-Fi / LAN access for safety)
+node src/server.mjs reset-key --disable
+```
+
+After resetting, restart the running gateway (`node src/server.mjs install` on macOS/Linux/Windows autostart, or restart the terminal process).
+
+- **Why no `sudo`?** `config.json` is stored under your OS user (`~/.config/cli-llm-gateway/config.json` on macOS/Linux with `0600` permissions, `%APPDATA%\cli-llm-gateway\config.json` on Windows). Running `reset-key` as `root`/`sudo` is intentionally blocked so config ownership stays with your user account. Non-interactive scripts must explicitly pass `--yes`.
 
 ## HTTP API
 
@@ -119,9 +138,11 @@ Every CLI subprocess runs inside an empty temporary directory so local repositor
 
 | Variable | Default | Description |
 |---|---|---|
-| `HOST` | `127.0.0.1` | Bind address (never expose publicly) |
+| `GATEWAY_HOST` | `127.0.0.1` | Bind address (refuses non-loopback without an API key) |
 | `PORT` | `11435` | HTTP port |
 | `GATEWAY_API_KEY` | *(empty)* | Optional API key (`Authorization: Bearer <key>` or `x-api-key` for all `/v1/*` routes; can also be set in `/ui` → Settings) |
+| `GATEWAY_ALLOWED_ORIGINS` | *(empty)* | Comma-separated explicit browser CORS origins (can also be approved in `/ui` → Settings) |
+| `GATEWAY_MAX_CONCURRENT` | `4` | Maximum concurrent CLI requests before returning HTTP 429 |
 | `TIMEOUT_MS` | `180000` | Per-request CLI timeout (ms) |
 | `WARM_POOL_ENABLED` | `1` *(enabled)* | Enable/disable Warm Worker Pool (`0` / `false` forces cold spawn) |
 | `WARM_POOL_TTL_MS` | `300000` | Warm worker idle cooldown TTL in ms (30 000 – 3 600 000) |

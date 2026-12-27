@@ -555,6 +555,17 @@ export function createGatewayHandler({
         return sendJson(res, 403, { error: { message: 'Forbidden host' } });
       }
 
+      let urlObj;
+      try {
+        urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+      } catch {
+        return sendJson(res, 400, { error: { message: 'Invalid request URL' } });
+      }
+      const pathname = urlObj.pathname;
+      const refresh = urlObj.searchParams.get('refresh') === '1';
+      const isAdminOrConfigPath =
+        pathname.startsWith('/v1/admin/') || pathname === '/v1/config' || pathname === '/api/cli/config';
+
       const rawOrigin = String(req.headers?.origin || '').trim();
       if (rawOrigin) {
         const lowerOrigin = rawOrigin.toLowerCase();
@@ -564,6 +575,15 @@ export function createGatewayHandler({
         if (!isSameOrigin && !isExplicitAllowed) {
           recordPendingOrigin(rawOrigin, req);
           return sendJson(res, 403, { error: { message: 'Forbidden origin' } });
+        }
+        if (!isSameOrigin && isAdminOrConfigPath) {
+          return sendJson(res, 403, {
+            error: {
+              message: 'Admin and config endpoints do not allow cross-origin requests',
+              type: 'forbidden_error',
+              status: 403,
+            },
+          });
         }
         if (isExplicitAllowed) {
           corsHeaders = {
@@ -589,15 +609,6 @@ export function createGatewayHandler({
           return replyJson(415, { error: { message: 'Content-Type must be application/json' } });
         }
       }
-
-      let urlObj;
-      try {
-        urlObj = new URL(req.url || '/', 'http://127.0.0.1');
-      } catch {
-        return replyJson(400, { error: { message: 'Invalid request URL' } });
-      }
-      const pathname = urlObj.pathname;
-      const refresh = urlObj.searchParams.get('refresh') === '1';
 
     // 1. Static dashboard UI assets (/ui/*)
     const uiAsset = req.method === 'GET' ? resolveUiAsset(pathname) : null;
@@ -675,8 +686,6 @@ export function createGatewayHandler({
     }
 
     // Admin and config endpoints are strictly localhost-only (never exposed to LAN clients even with API key).
-    const isAdminOrConfigPath =
-      pathname.startsWith('/v1/admin/') || pathname === '/v1/config' || pathname === '/api/cli/config';
     if (isAdminOrConfigPath && !isLoopbackRemoteAddress(req)) {
       return replyJson(403, {
         error: {
@@ -1020,14 +1029,64 @@ if (isMain) {
     console.log('CLI LLM Gateway — local OpenAI-compatible HTTP gateway for AI CLI tools');
     console.log('');
     console.log('Usage:');
-    console.log('  cli-llm-gateway              Start the gateway server (default: http://127.0.0.1:11435)');
-    console.log('  cli-llm-gateway install      Install background autostart (launchd / systemd / Windows Startup)');
-    console.log('  cli-llm-gateway uninstall    Remove background autostart');
-    console.log('  cli-llm-gateway --version    Print version');
-    console.log('  cli-llm-gateway --help       Show this help');
+    console.log('  cli-llm-gateway                  Start the gateway server (default: http://127.0.0.1:11435)');
+    console.log('  cli-llm-gateway install          Install background autostart (launchd / systemd / Windows Startup)');
+    console.log('  cli-llm-gateway uninstall        Remove background autostart');
+    console.log('  cli-llm-gateway show-key         Print the current Gateway API key from local config');
+    console.log('  cli-llm-gateway reset-key        Generate a new API key (or --disable to clear key and disable LAN)');
+    console.log('  cli-llm-gateway --version        Print version');
+    console.log('  cli-llm-gateway --help           Show this help');
     console.log('');
     console.log('Environment variables:');
     console.log('  GATEWAY_HOST=127.0.0.1   PORT=11435   TIMEOUT_MS=180000   GATEWAY_API_KEY=...   GATEWAY_MAX_CONCURRENT=4');
+    process.exit(0);
+  }
+  if (subcmd === 'show-key') {
+    const envKey = String(process.env.GATEWAY_API_KEY || '').trim();
+    const cfg = createConfigStore(DEFAULT_CONFIG_PATH).get();
+    if (envKey) {
+      console.log(`Source: GATEWAY_API_KEY (environment variable)`);
+      console.log(envKey);
+    } else if (cfg.apiKey) {
+      console.log(`Source: ${DEFAULT_CONFIG_PATH}`);
+      console.log(cfg.apiKey);
+    } else {
+      console.log('No Gateway API key is currently set.');
+    }
+    process.exit(0);
+  }
+  if (subcmd === 'reset-key') {
+    if (typeof process.getuid === 'function' && process.getuid() === 0 && process.env.SUDO_USER) {
+      console.error('ERROR: Do not run reset-key with sudo (it would write root-owned config files).');
+      console.error('  Run as your normal user: cli-llm-gateway reset-key');
+      process.exit(1);
+    }
+    const cliFlags = new Set(process.argv.slice(3).map((a) => String(a || '').toLowerCase()));
+    const disableKey = cliFlags.has('--disable');
+    const forceYes = cliFlags.has('--yes') || cliFlags.has('-y');
+    if (!forceYes && (!process.stdin.isTTY || !process.stdout.isTTY)) {
+      console.error('ERROR: reset-key requires an interactive terminal (or pass --yes explicitly).');
+      process.exit(1);
+    }
+    const store = createConfigStore(DEFAULT_CONFIG_PATH);
+    if (disableKey) {
+      await store.update({
+        apiKey: '',
+        network: { ...(store.get().network || {}), allowLan: false },
+      });
+      console.log(`Gateway API key cleared in ${DEFAULT_CONFIG_PATH} (Wi-Fi / LAN access disabled for safety).`);
+    } else {
+      const nextKey = `gw-${crypto.randomBytes(24).toString('base64url')}`;
+      await store.update({ apiKey: nextKey });
+      console.log(`New Gateway API key saved to ${DEFAULT_CONFIG_PATH} (mode 0600):`);
+      console.log('');
+      console.log(`  ${nextKey}`);
+      console.log('');
+    }
+    if (String(process.env.GATEWAY_API_KEY || '').trim()) {
+      console.warn('NOTE: GATEWAY_API_KEY is set in your environment and overrides config.json.');
+    }
+    console.log('Restart the running gateway for the change to take effect (e.g. `node src/server.mjs install`).');
     process.exit(0);
   }
   if (subcmd === 'install') {

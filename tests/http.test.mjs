@@ -619,7 +619,7 @@ test('[GW-SEC-01] Host/Origin/Content-Type/CORS hardening, crash resilience, mod
   });
   const trustedOpt = await invokeHandler(corsHandler, {
     method: 'OPTIONS',
-    url: '/v1/config',
+    url: '/v1/chat/completions',
     headers: { origin: 'https://trusted.example' },
   });
   assert.equal(trustedOpt.status, 204);
@@ -997,4 +997,63 @@ test('[GW-SEC-04] Section 7 hardening: safe-web lockdown, LAN key removal block,
   }
   const lockedEvenValid = await invokeHandler(handler, { url: '/v1/models', headers: auth });
   assert.equal(lockedEvenValid.status, 429);
+});
+
+test('[GW-SEC-05] Section 9.2: approved cross-origin website cannot access /v1/config, /api/cli/config, or /v1/admin/* even from localhost', async () => {
+  const apiKey = 'gw-sec05-secret-key-0123456789abcdef';
+  const auth = { authorization: `Bearer ${apiKey}` };
+  const approvedOrigin = 'http://localhost:5173';
+  const handler = createGatewayHandler({
+    detectFn: () => ({ map: {}, details: {}, checkedAt: '2026-12-28T00:00:00.000Z' }),
+    statsLogPath: null,
+    configPath: null,
+    apiKey: '',
+  });
+
+  // Set API key and approve an external browser origin.
+  const cfg = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/config',
+    body: { apiKey, network: { allowedOrigins: [approvedOrigin] } },
+  });
+  assert.equal(cfg.status, 200);
+
+  // Approved cross-origin CAN call data endpoints like /v1/models with CORS headers.
+  const modelsOk = await invokeHandler(handler, {
+    url: '/v1/models',
+    headers: { ...auth, origin: approvedOrigin },
+  });
+  assert.equal(modelsOk.status, 200);
+  assert.equal(modelsOk.headers['Access-Control-Allow-Origin'], approvedOrigin);
+
+  // Approved cross-origin CANNOT access /v1/config, /api/cli/config, or /v1/admin/* (GET, POST, or OPTIONS) even from 127.0.0.1.
+  for (const req of [
+    { method: 'GET', url: '/v1/config' },
+    { method: 'POST', url: '/v1/config', body: { systemPrompt: 'pwned' } },
+    { method: 'OPTIONS', url: '/v1/config' },
+    { method: 'GET', url: '/api/cli/config' },
+    { method: 'POST', url: '/v1/admin/pause', body: { paused: true } },
+    { method: 'OPTIONS', url: '/v1/admin/pause' },
+    { method: 'GET', url: '/v1/admin/network' },
+  ]) {
+    const res = await invokeHandler(handler, {
+      ...req,
+      headers: { ...auth, origin: approvedOrigin },
+    });
+    assert.equal(res.status, 403, `Expected 403 for ${req.method} ${req.url} with cross-origin`);
+    assert.equal(res.headers['Access-Control-Allow-Origin'], undefined);
+  }
+
+  // Same-origin (dashboard UI) and no-Origin (local CLI) requests from localhost STILL succeed.
+  const sameOriginCfg = await invokeHandler(handler, {
+    url: '/v1/config',
+    headers: { ...auth, host: '127.0.0.1:11435', origin: 'http://127.0.0.1:11435' },
+  });
+  assert.equal(sameOriginCfg.status, 200);
+
+  const noOriginAdmin = await invokeHandler(handler, {
+    url: '/v1/admin/network',
+    headers: auth,
+  });
+  assert.equal(noOriginAdmin.status, 200);
 });
