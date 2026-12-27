@@ -132,6 +132,7 @@ export function createWarmPool({
 } = {}) {
   // Active long-lived workers / standbys keyed by provider id (at most 1 per provider).
   const slots = new Map();
+  const pendingStarts = new Map();
   const stats = {
     hits: 0,
     misses: 0,
@@ -222,76 +223,112 @@ export function createWarmPool({
   async function ensureOpenCodeDaemon({ bin, toolMode, allowUserConfigs, extendedPath, ttlMs, signal }) {
     const mode = normalizeToolMode(toolMode);
     const key = `opencode|${mode}|${allowUserConfigs ? 'user' : 'iso'}|${bin}`;
-    const existing = slots.get('opencode');
 
-    if (existing && !existing.destroyed && existing.key === key) {
-      await existing.readyPromise;
-      if (!existing.destroyed) {
-        armIdleTimer('opencode', existing, ttlMs);
-        return { entry: existing, isHit: true };
+    while (true) {
+      const existing = slots.get('opencode');
+      if (existing && !existing.destroyed && existing.key === key) {
+        await existing.readyPromise;
+        if (!existing.destroyed) {
+          armIdleTimer('opencode', existing, ttlMs);
+          return { entry: existing, isHit: true };
+        }
+      }
+
+      const inflight = pendingStarts.get('opencode');
+      if (inflight) {
+        if (inflight.key === key) {
+          const entry = await inflight.promise;
+          if (entry && !entry.destroyed) {
+            armIdleTimer('opencode', entry, ttlMs);
+            return { entry, isHit: true };
+          }
+          continue;
+        }
+        await inflight.promise.catch(() => {});
+        continue;
+      }
+
+      const startPromise = (async () => {
+        const cur = slots.get('opencode');
+        if (cur && !cur.destroyed) {
+          stats.evicted += 1;
+          await destroyEntry('opencode', cur);
+        }
+
+        const runDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cli-gw-warm-oc-')));
+        const port = await getFreeLocalPort();
+        const mcpNames = allowUserConfigs ? [] : readOpenCodeGlobalMcpNames();
+        const serverPassword = crypto.randomBytes(24).toString('base64url');
+        const extraEnv = {
+          ...buildOpenCodeEnv({ toolMode: mode, allowUserConfigs, globalMcpNames: mcpNames }),
+          OPENCODE_SERVER_PASSWORD: serverPassword,
+        };
+        const authHeader = `Basic ${Buffer.from(`opencode:${serverPassword}`).toString('base64')}`;
+
+        const child = spawnFn(bin, ['serve', '--hostname', '127.0.0.1', '--port', String(port)], {
+          cwd: runDir,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          detached: process.platform !== 'win32',
+          env: buildProcessEnv(extendedPath, extraEnv),
+          ...getSpawnOptionsForBin(bin),
+        });
+
+        stats.spawned += 1;
+        const entry = {
+          key,
+          mode: 'daemon',
+          child,
+          port,
+          url: `http://127.0.0.1:${port}`,
+          authHeader,
+          runDir,
+          ready: false,
+          destroyed: false,
+          uses: 0,
+          lastUsedAt: nowFn(),
+          ttlMs,
+          idleTimer: null,
+          readyPromise: null,
+        };
+
+        child.once('exit', () => {
+          void destroyEntry('opencode', entry);
+        });
+        child.once('error', () => {
+          void destroyEntry('opencode', entry);
+        });
+
+        slots.set('opencode', entry);
+        armIdleTimer('opencode', entry, ttlMs);
+
+        entry.readyPromise = waitForPortOrExit({
+          child,
+          port,
+          timeoutMs: serveReadyTimeoutMs,
+          signal,
+        })
+          .then(() => {
+            entry.ready = true;
+          })
+          .catch(async (err) => {
+            await destroyEntry('opencode', entry);
+            throw err;
+          });
+
+        await entry.readyPromise;
+        return entry;
+      })();
+
+      pendingStarts.set('opencode', { key, promise: startPromise });
+      try {
+        const entry = await startPromise;
+        return { entry, isHit: false };
+      } finally {
+        if (pendingStarts.get('opencode')?.promise === startPromise) {
+          pendingStarts.delete('opencode');
+        }
       }
     }
-
-    if (existing && !existing.destroyed) {
-      stats.evicted += 1;
-      await destroyEntry('opencode', existing);
-    }
-
-    const runDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cli-gw-warm-oc-')));
-    const port = await getFreeLocalPort();
-    const mcpNames = allowUserConfigs ? [] : readOpenCodeGlobalMcpNames();
-    const extraEnv = buildOpenCodeEnv({ toolMode: mode, allowUserConfigs, globalMcpNames: mcpNames });
-
-    const child = spawnFn(bin, ['serve', '--hostname', '127.0.0.1', '--port', String(port)], {
-      cwd: runDir,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: buildProcessEnv(extendedPath, extraEnv),
-      ...getSpawnOptionsForBin(bin),
-    });
-
-    stats.spawned += 1;
-    const entry = {
-      key,
-      mode: 'daemon',
-      child,
-      port,
-      url: `http://127.0.0.1:${port}`,
-      runDir,
-      ready: false,
-      destroyed: false,
-      uses: 0,
-      lastUsedAt: nowFn(),
-      ttlMs,
-      idleTimer: null,
-      readyPromise: null,
-    };
-
-    child.once('exit', () => {
-      void destroyEntry('opencode', entry);
-    });
-    child.once('error', () => {
-      void destroyEntry('opencode', entry);
-    });
-
-    slots.set('opencode', entry);
-    armIdleTimer('opencode', entry, ttlMs);
-
-    entry.readyPromise = waitForPortOrExit({
-      child,
-      port,
-      timeoutMs: serveReadyTimeoutMs,
-      signal,
-    })
-      .then(() => {
-        entry.ready = true;
-      })
-      .catch(async (err) => {
-        await destroyEntry('opencode', entry);
-        throw err;
-      });
-
-    await entry.readyPromise;
-    return { entry, isHit: false };
   }
 
   function splitOpenCodeModel(rawModel) {
@@ -335,10 +372,11 @@ export function createWarmPool({
     const timer = setTimeout(() => reqAbort.abort(), params.timeoutMs || 180_000);
 
     let sessionId = null;
+    const authHeaders = entry.authHeader ? { Authorization: entry.authHeader } : {};
     try {
       const createRes = await fetchFn(`${entry.url}/session`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({}),
         signal: reqAbort.signal,
       });
@@ -361,7 +399,7 @@ export function createWarmPool({
 
       const msgRes = await fetchFn(`${entry.url}/session/${encodeURIComponent(sessionId)}/message`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify(msgBody),
         signal: reqAbort.signal,
       });
@@ -415,9 +453,10 @@ export function createWarmPool({
     } catch (err) {
       if (params.signal?.aborted) {
         if (sessionId) {
-          await fetchFn(`${entry.url}/session/${encodeURIComponent(sessionId)}/abort`, { method: 'POST' }).catch(
-            () => {},
-          );
+          await fetchFn(`${entry.url}/session/${encodeURIComponent(sessionId)}/abort`, {
+            method: 'POST',
+            headers: authHeaders,
+          }).catch(() => {});
         }
         throw new Error('Client disconnected');
       }
@@ -426,7 +465,10 @@ export function createWarmPool({
       clearTimeout(timer);
       params.signal?.removeEventListener('abort', onParentAbort);
       if (sessionId) {
-        void fetchFn(`${entry.url}/session/${encodeURIComponent(sessionId)}`, { method: 'DELETE' }).catch(() => {});
+        void fetchFn(`${entry.url}/session/${encodeURIComponent(sessionId)}`, {
+          method: 'DELETE',
+          headers: authHeaders,
+        }).catch(() => {});
       }
     }
   }
@@ -460,18 +502,34 @@ export function createWarmPool({
       };
     }
 
-    // Antigravity (`agy -p --input-format stream-json --output-format stream-json`)
-    const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json'];
+    // Antigravity (`agy --input-format stream-json --output-format stream-json`)
+    const args = [
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+      '--sandbox',
+      '--disable-slash-commands',
+    ];
+    if (mode === 'pure') args.push('--mode', 'plan');
     if (params.model) args.push('--model', params.model);
     const stdinData = `${JSON.stringify({
-      type: 'user',
-      message: { role: 'user', content: [{ type: 'text', text: params.parsed?.combinedPrompt || '' }] },
+      event: 'user',
+      message: { content: params.parsed?.combinedPrompt || '' },
     })}\n`;
-    const key = `antigravity|${params.model || ''}|${bin}`;
+    const key = `antigravity|${mode}|${params.model || ''}|${bin}`;
     return { key, bin, args, stdinData, extraEnv: null };
   }
 
   async function spawnStandby(provider, spec, extendedPath, ttlMs) {
+    const inflight = pendingStarts.get(provider);
+    if (inflight && inflight.key === spec.key) {
+      return inflight.promise;
+    }
+    if (inflight) {
+      await inflight.promise.catch(() => {});
+    }
+
     const existing = slots.get(provider);
     if (existing && !existing.destroyed) {
       if (existing.key === spec.key) return existing;
@@ -479,54 +537,67 @@ export function createWarmPool({
       await destroyEntry(provider, existing);
     }
 
-    const runDir = await fs.mkdtemp(path.join(os.tmpdir(), `cli-gw-warm-${provider}-`));
-    const child = spawnFn(spec.bin, spec.args, {
-      cwd: runDir,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: buildProcessEnv(extendedPath, spec.extraEnv),
-      ...getSpawnOptionsForBin(spec.bin),
-    });
+    const startPromise = (async () => {
+      const runDir = await fs.mkdtemp(path.join(os.tmpdir(), `cli-gw-warm-${provider}-`));
+      const child = spawnFn(spec.bin, spec.args, {
+        cwd: runDir,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32',
+        env: buildProcessEnv(extendedPath, spec.extraEnv),
+        ...getSpawnOptionsForBin(spec.bin),
+      });
+      child.stdin?.on('error', () => {});
 
-    stats.spawned += 1;
-    const entry = {
-      key: spec.key,
-      mode: 'standby',
-      child,
-      runDir,
-      ready: true,
-      destroyed: false,
-      claimed: false,
-      uses: 0,
-      lastUsedAt: nowFn(),
-      ttlMs,
-      idleTimer: null,
-      earlyOut: '',
-      earlyErr: '',
-    };
+      stats.spawned += 1;
+      const entry = {
+        key: spec.key,
+        mode: 'standby',
+        child,
+        runDir,
+        ready: true,
+        destroyed: false,
+        claimed: false,
+        uses: 0,
+        lastUsedAt: nowFn(),
+        ttlMs,
+        idleTimer: null,
+        earlyOut: '',
+        earlyErr: '',
+      };
 
-    const onEarlyOut = (chunk) => {
-      if (!entry.claimed) entry.earlyOut += chunk.toString('utf8');
-    };
-    const onEarlyErr = (chunk) => {
-      if (!entry.claimed) entry.earlyErr += chunk.toString('utf8');
-    };
-    entry.detachEarlyListeners = () => {
-      child.stdout?.removeListener('data', onEarlyOut);
-      child.stderr?.removeListener('data', onEarlyErr);
-    };
-    child.stdout?.on('data', onEarlyOut);
-    child.stderr?.on('data', onEarlyErr);
+      const onEarlyOut = (chunk) => {
+        if (!entry.claimed) entry.earlyOut += chunk.toString('utf8');
+      };
+      const onEarlyErr = (chunk) => {
+        if (!entry.claimed) entry.earlyErr += chunk.toString('utf8');
+      };
+      entry.detachEarlyListeners = () => {
+        child.stdout?.removeListener('data', onEarlyOut);
+        child.stderr?.removeListener('data', onEarlyErr);
+      };
+      child.stdout?.on('data', onEarlyOut);
+      child.stderr?.on('data', onEarlyErr);
 
-    child.once('exit', () => {
-      if (!entry.claimed) void destroyEntry(provider, entry);
-    });
-    child.once('error', () => {
-      if (!entry.claimed) void destroyEntry(provider, entry);
-    });
+      child.once('exit', () => {
+        if (!entry.claimed) void destroyEntry(provider, entry);
+      });
+      child.once('error', () => {
+        if (!entry.claimed) void destroyEntry(provider, entry);
+      });
 
-    slots.set(provider, entry);
-    armIdleTimer(provider, entry, ttlMs);
-    return entry;
+      slots.set(provider, entry);
+      armIdleTimer(provider, entry, ttlMs);
+      return entry;
+    })();
+
+    pendingStarts.set(provider, { key: spec.key, promise: startPromise });
+    try {
+      return await startPromise;
+    } finally {
+      if (pendingStarts.get(provider)?.promise === startPromise) {
+        pendingStarts.delete(provider);
+      }
+    }
   }
 
   async function runStandbyWarm(provider, params, ttlMs) {
@@ -635,6 +706,7 @@ export function createWarmPool({
         });
 
         try {
+          child.stdin?.on('error', () => {});
           child.stdin.write(spec.stdinData);
           child.stdin.end();
         } catch (writeErr) {
@@ -661,153 +733,185 @@ export function createWarmPool({
   async function ensureCodexAppServer({ bin, toolMode, allowUserConfigs, extendedPath, ttlMs, signal }) {
     const mode = normalizeToolMode(toolMode);
     const key = `codex|${mode}|${allowUserConfigs ? 'user' : 'iso'}|${bin}`;
-    const existing = slots.get('codex');
 
-    if (existing && !existing.destroyed && existing.key === key) {
-      await existing.readyPromise;
-      if (!existing.destroyed) {
-        armIdleTimer('codex', existing, ttlMs);
-        return { entry: existing, isHit: true };
-      }
-    }
-
-    if (existing && !existing.destroyed) {
-      stats.evicted += 1;
-      await destroyEntry('codex', existing);
-    }
-
-    const runDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cli-gw-warm-cdx-'));
-    const args = ['app-server'];
-    const child = spawnFn(bin, args, {
-      cwd: runDir,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: buildProcessEnv(extendedPath),
-      ...getSpawnOptionsForBin(bin),
-    });
-
-    stats.spawned += 1;
-    let nextRpcId = 1;
-    let lineBuf = '';
-    const pendingRpc = new Map();
-    const notificationListeners = new Set();
-
-    const failAllPending = (err) => {
-      for (const { reject, timer } of pendingRpc.values()) {
-        clearTimeout(timer);
-        reject(err);
-      }
-      pendingRpc.clear();
-      for (const listener of notificationListeners) {
-        listener.onError?.(err);
-      }
-      notificationListeners.clear();
-    };
-
-    const sendRpc = (method, paramsObj, rpcTimeoutMs = codexInitTimeoutMs) =>
-      new Promise((resolve, reject) => {
-        if (entry.destroyed) return reject(new Error('codex app-server is closed'));
-        const id = nextRpcId++;
-        const timer = setTimeout(() => {
-          pendingRpc.delete(id);
-          reject(new Error(`codex app-server RPC ${method} timed out`));
-        }, rpcTimeoutMs);
-        pendingRpc.set(id, { resolve, reject, timer });
-        try {
-          child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params: paramsObj })}\n`);
-        } catch (err) {
-          clearTimeout(timer);
-          pendingRpc.delete(id);
-          reject(err);
+    while (true) {
+      const existing = slots.get('codex');
+      if (existing && !existing.destroyed && existing.key === key) {
+        await existing.readyPromise;
+        if (!existing.destroyed) {
+          armIdleTimer('codex', existing, ttlMs);
+          return { entry: existing, isHit: true };
         }
-      });
-
-    const sendNotification = (method, paramsObj = {}) => {
-      if (entry.destroyed) return;
-      try {
-        child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params: paramsObj })}\n`);
-      } catch {
-        // ignore
       }
-    };
 
-    const entry = {
-      key,
-      mode: 'app-server',
-      child,
-      runDir,
-      ready: false,
-      destroyed: false,
-      uses: 0,
-      lastUsedAt: nowFn(),
-      ttlMs,
-      idleTimer: null,
-      readyPromise: null,
-      sendRpc,
-      sendNotification,
-      notificationListeners,
-      onDestroy: () => failAllPending(new Error('codex app-server closed')),
-    };
-
-    child.stdout.on('data', (chunk) => {
-      lineBuf += chunk.toString('utf8');
-      let nl;
-      while ((nl = lineBuf.indexOf('\n')) >= 0) {
-        const rawLine = lineBuf.slice(0, nl).trim();
-        lineBuf = lineBuf.slice(nl + 1);
-        if (!rawLine.startsWith('{')) continue;
-        let msg;
-        try {
-          msg = JSON.parse(rawLine);
-        } catch {
-          continue;
-        }
-        if (msg.id !== undefined && pendingRpc.has(msg.id)) {
-          const { resolve, reject, timer } = pendingRpc.get(msg.id);
-          pendingRpc.delete(msg.id);
-          clearTimeout(timer);
-          if (msg.error) {
-            reject(new Error(msg.error.message || JSON.stringify(msg.error)));
-          } else {
-            resolve(msg.result);
+      const inflight = pendingStarts.get('codex');
+      if (inflight) {
+        if (inflight.key === key) {
+          const entry = await inflight.promise;
+          if (entry && !entry.destroyed) {
+            armIdleTimer('codex', entry, ttlMs);
+            return { entry, isHit: true };
           }
           continue;
         }
-        if (msg.method) {
+        await inflight.promise.catch(() => {});
+        continue;
+      }
+
+      const startPromise = (async () => {
+        const cur = slots.get('codex');
+        if (cur && !cur.destroyed) {
+          stats.evicted += 1;
+          await destroyEntry('codex', cur);
+        }
+
+        const runDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cli-gw-warm-cdx-'));
+        const args = ['app-server'];
+        if (!allowUserConfigs) args.push('--ignore-user-config');
+        const child = spawnFn(bin, args, {
+          cwd: runDir,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          detached: process.platform !== 'win32',
+          env: buildProcessEnv(extendedPath),
+          ...getSpawnOptionsForBin(bin),
+        });
+        child.stdin?.on('error', () => {});
+
+        stats.spawned += 1;
+        let nextRpcId = 1;
+        let lineBuf = '';
+        const pendingRpc = new Map();
+        const notificationListeners = new Set();
+
+        const failAllPending = (err) => {
+          for (const { reject, timer } of pendingRpc.values()) {
+            clearTimeout(timer);
+            reject(err);
+          }
+          pendingRpc.clear();
           for (const listener of notificationListeners) {
-            listener.onNotification(msg.method, msg.params || {});
+            listener.onError?.(err);
           }
+          notificationListeners.clear();
+        };
+
+        const sendRpc = (method, paramsObj, rpcTimeoutMs = codexInitTimeoutMs) =>
+          new Promise((resolve, reject) => {
+            if (entry.destroyed) return reject(new Error('codex app-server is closed'));
+            const id = nextRpcId++;
+            const timer = setTimeout(() => {
+              pendingRpc.delete(id);
+              reject(new Error(`codex app-server RPC ${method} timed out`));
+            }, rpcTimeoutMs);
+            pendingRpc.set(id, { resolve, reject, timer });
+            try {
+              child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params: paramsObj })}\n`);
+            } catch (err) {
+              clearTimeout(timer);
+              pendingRpc.delete(id);
+              reject(err);
+            }
+          });
+
+        const sendNotification = (method, paramsObj = {}) => {
+          if (entry.destroyed) return;
+          try {
+            child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params: paramsObj })}\n`);
+          } catch {
+            // ignore
+          }
+        };
+
+        const entry = {
+          key,
+          mode: 'app-server',
+          child,
+          runDir,
+          ready: false,
+          destroyed: false,
+          uses: 0,
+          lastUsedAt: nowFn(),
+          ttlMs,
+          idleTimer: null,
+          readyPromise: null,
+          sendRpc,
+          sendNotification,
+          notificationListeners,
+          onDestroy: () => failAllPending(new Error('codex app-server closed')),
+        };
+
+        child.stdout.on('data', (chunk) => {
+          lineBuf += chunk.toString('utf8');
+          let nl;
+          while ((nl = lineBuf.indexOf('\n')) >= 0) {
+            const rawLine = lineBuf.slice(0, nl).trim();
+            lineBuf = lineBuf.slice(nl + 1);
+            if (!rawLine.startsWith('{')) continue;
+            let msg;
+            try {
+              msg = JSON.parse(rawLine);
+            } catch {
+              continue;
+            }
+            if (msg.id !== undefined && pendingRpc.has(msg.id)) {
+              const { resolve, reject, timer } = pendingRpc.get(msg.id);
+              pendingRpc.delete(msg.id);
+              clearTimeout(timer);
+              if (msg.error) {
+                reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+              } else {
+                resolve(msg.result);
+              }
+              continue;
+            }
+            if (msg.method) {
+              for (const listener of notificationListeners) {
+                listener.onNotification(msg.method, msg.params || {});
+              }
+            }
+          }
+        });
+
+        child.once('exit', (code) => {
+          failAllPending(new Error(`codex app-server exited (code ${code ?? 'null'})`));
+          void destroyEntry('codex', entry);
+        });
+        child.once('error', (err) => {
+          failAllPending(err);
+          void destroyEntry('codex', entry);
+        });
+
+        slots.set('codex', entry);
+        armIdleTimer('codex', entry, ttlMs);
+
+        entry.readyPromise = (async () => {
+          if (signal?.aborted) throw new Error('Client disconnected');
+          await sendRpc(
+            'initialize',
+            { clientInfo: { name: 'cli-llm-gateway', version: '1.0.0' } },
+            codexInitTimeoutMs,
+          );
+          sendNotification('initialized', {});
+          entry.ready = true;
+        })().catch(async (err) => {
+          await destroyEntry('codex', entry);
+          throw err;
+        });
+
+        await entry.readyPromise;
+        return entry;
+      })();
+
+      pendingStarts.set('codex', { key, promise: startPromise });
+      try {
+        const entry = await startPromise;
+        return { entry, isHit: false };
+      } finally {
+        if (pendingStarts.get('codex')?.promise === startPromise) {
+          pendingStarts.delete('codex');
         }
       }
-    });
-
-    child.once('exit', (code) => {
-      failAllPending(new Error(`codex app-server exited (code ${code ?? 'null'})`));
-      void destroyEntry('codex', entry);
-    });
-    child.once('error', (err) => {
-      failAllPending(err);
-      void destroyEntry('codex', entry);
-    });
-
-    slots.set('codex', entry);
-    armIdleTimer('codex', entry, ttlMs);
-
-    entry.readyPromise = (async () => {
-      if (signal?.aborted) throw new Error('Client disconnected');
-      await sendRpc(
-        'initialize',
-        { clientInfo: { name: 'cli-llm-gateway', version: '1.0.0' } },
-        codexInitTimeoutMs,
-      );
-      sendNotification('initialized', {});
-      entry.ready = true;
-    })().catch(async (err) => {
-      await destroyEntry('codex', entry);
-      throw err;
-    });
-
-    await entry.readyPromise;
-    return { entry, isHit: false };
+    }
   }
 
   async function runCodexWarm(params, ttlMs) {

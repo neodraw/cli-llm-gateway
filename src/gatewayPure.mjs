@@ -25,7 +25,9 @@ export {
 
 export {
   buildInvocation,
+  buildKiloEnv,
   buildOpenCodeEnv,
+  isValidModelId,
   parseMessages,
 } from './invocationPure.mjs';
 

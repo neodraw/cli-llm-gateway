@@ -11,17 +11,17 @@ import {
   formatSseChunk,
   getEffectiveAvailableMap,
   isReasoningUnsupportedError,
+  isValidModelId,
   parseMessages,
   resolveRoute,
 } from './gatewayPure.mjs';
 
-function writeSseHeaders(res) {
+function writeSseHeaders(res, corsHeaders = null) {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-cache, no-transform',
     Connection: 'keep-alive',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-Key',
+    ...(corsHeaders || {}),
   });
 }
 
@@ -50,8 +50,19 @@ export async function executeChatCompletion({
   timeoutMs,
   stats,
   sendJson,
+  corsHeaders = null,
 }) {
+  if (body?.model !== undefined && body?.model !== null && typeof body.model !== 'string') {
+    return sendJson(res, 400, {
+      error: { message: 'Invalid model identifier', type: 'invalid_request_error', status: 400 },
+    });
+  }
   const parsedRaw = parseMessages(body);
+  if (parsedRaw.rawModel && !isValidModelId(parsedRaw.rawModel)) {
+    return sendJson(res, 400, {
+      error: { message: 'Invalid model identifier', type: 'invalid_request_error', status: 400 },
+    });
+  }
   const effectiveAvailable = getEffectiveAvailableMap(det.map, currentCfg.providers);
   const baseRoute = resolveRoute({
     pathProvider,
@@ -99,7 +110,7 @@ export async function executeChatCompletion({
   const ensureSseHeaders = () => {
     if (headersSent || res.writableEnded) return;
     headersSent = true;
-    writeSseHeaders(res);
+    writeSseHeaders(res, corsHeaders);
   };
 
   for (const attempt of plan) {

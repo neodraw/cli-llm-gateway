@@ -5,7 +5,17 @@ export function invokeHandler(handler, { method = "GET", url = "/", body = null,
     const req = new EventEmitter();
     req.method = method;
     req.url = url;
-    req.headers = headers;
+    const normalizedHeaders = {};
+    for (const [k, v] of Object.entries(headers || {})) {
+      if (v !== undefined) normalizedHeaders[k.toLowerCase()] = v;
+    }
+    if (!("host" in headers)) {
+      normalizedHeaders.host = "127.0.0.1:11435";
+    }
+    if (body !== null && !("content-type" in normalizedHeaders) && !("Content-Type" in headers)) {
+      normalizedHeaders["content-type"] = "application/json";
+    }
+    req.headers = normalizedHeaders;
     req.destroy = () => {};
 
     const res = new EventEmitter();

@@ -47,8 +47,11 @@ export function createConfigStore(configPath) {
       }
       config = normalizeGatewayConfig(merged);
       if (configPath) {
-        await fs.mkdir(path.dirname(configPath), { recursive: true });
-        await fs.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+        const dir = path.dirname(configPath);
+        await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+        await fs.chmod(dir, 0o700).catch(() => {});
+        await fs.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+        await fs.chmod(configPath, 0o600).catch(() => {});
       }
       return config;
     },

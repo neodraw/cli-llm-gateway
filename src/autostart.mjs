@@ -41,13 +41,28 @@ export function getAutostartStatus() {
   return { supported: false, platform: process.platform, enabled: false, file: null };
 }
 
-export async function installAutostart({ serverPath, port = 11435 } = {}) {
+export async function installAutostart({ serverPath, port = 11435, apiKey = process.env.GATEWAY_API_KEY || '' } = {}) {
   const nodeBin = process.execPath;
   const pathEnv = buildExtendedPath();
+  const cleanApiKey = String(apiKey || '').trim();
+  const xmlEsc = (s) =>
+    String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
 
   if (process.platform === 'darwin') {
     const file = getLaunchdPath();
+    const logDir = path.join(os.homedir(), 'Library', 'Logs', 'cli-llm-gateway');
     await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.mkdir(logDir, { recursive: true, mode: 0o700 });
+    await fs.chmod(logDir, 0o700).catch(() => {});
+    const outLogPath = path.join(logDir, 'out.log');
+    const errLogPath = path.join(logDir, 'err.log');
+    const apiKeyPlistEntry = cleanApiKey
+      ? `\n    <key>GATEWAY_API_KEY</key>\n    <string>${xmlEsc(cleanApiKey)}</string>`
+      : '';
     const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -56,30 +71,30 @@ export async function installAutostart({ serverPath, port = 11435 } = {}) {
   <string>${LAUNCHD_LABEL}</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${nodeBin}</string>
-    <string>${serverPath}</string>
+    <string>${xmlEsc(nodeBin)}</string>
+    <string>${xmlEsc(serverPath)}</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>
-    <string>${pathEnv}</string>
-    <key>HOST</key>
+    <string>${xmlEsc(pathEnv)}</string>
+    <key>GATEWAY_HOST</key>
     <string>127.0.0.1</string>
     <key>PORT</key>
-    <string>${port}</string>
+    <string>${port}</string>${apiKeyPlistEntry}
   </dict>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
   <true/>
   <key>StandardOutPath</key>
-  <string>/tmp/cli-llm-gateway.out.log</string>
+  <string>${xmlEsc(outLogPath)}</string>
   <key>StandardErrorPath</key>
-  <string>/tmp/cli-llm-gateway.err.log</string>
+  <string>${xmlEsc(errLogPath)}</string>
 </dict>
 </plist>
 `;
-    await fs.writeFile(file, plist, 'utf8');
+    await fs.writeFile(file, plist, { encoding: 'utf8', mode: 0o600 });
     const uid = typeof process.getuid === 'function' ? process.getuid() : '';
     if (uid !== '') {
       spawnSync('launchctl', ['bootout', `gui/${uid}`, file], { stdio: 'ignore' });
@@ -91,6 +106,7 @@ export async function installAutostart({ serverPath, port = 11435 } = {}) {
   if (process.platform === 'linux') {
     const file = getSystemdPath();
     await fs.mkdir(path.dirname(file), { recursive: true });
+    const apiKeyLine = cleanApiKey ? `\nEnvironment="GATEWAY_API_KEY=${cleanApiKey.replace(/"/g, '\\"')}"` : '';
     const unit = `[Unit]
 Description=CLI LLM Local Gateway
 After=network.target
@@ -98,15 +114,15 @@ After=network.target
 [Service]
 ExecStart="${nodeBin}" "${serverPath}"
 Environment="PATH=${pathEnv}"
-Environment="HOST=127.0.0.1"
-Environment="PORT=${port}"
+Environment="GATEWAY_HOST=127.0.0.1"
+Environment="PORT=${port}"${apiKeyLine}
 Restart=always
 RestartSec=1
 
 [Install]
 WantedBy=default.target
 `;
-    await fs.writeFile(file, unit, 'utf8');
+    await fs.writeFile(file, unit, { encoding: 'utf8', mode: 0o600 });
     const reloadRes = spawnSync('systemctl', ['--user', 'daemon-reload'], { encoding: 'utf8' });
     const enableRes = spawnSync('systemctl', ['--user', 'enable', '--now', SYSTEMD_UNIT], { encoding: 'utf8' });
     if (reloadRes.status !== 0 || enableRes.status !== 0) {
@@ -125,8 +141,9 @@ WantedBy=default.target
     const vbs = [
       'Set sh = CreateObject("WScript.Shell")',
       'Set env = sh.Environment("PROCESS")',
-      'env("HOST") = "127.0.0.1"',
+      'env("GATEWAY_HOST") = "127.0.0.1"',
       `env("PORT") = "${Number(port) || 11435}"`,
+      ...(cleanApiKey ? [`env("GATEWAY_API_KEY") = "${escVbs(cleanApiKey)}"`] : []),
       `sh.Run "${escVbs(cmdLine)}", 0, False`,
       '',
     ].join('\r\n');

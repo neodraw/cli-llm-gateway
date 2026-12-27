@@ -27,12 +27,15 @@ import {
 } from "../src/gatewayPure.mjs";
 import {
   buildExtendedPath,
+  buildProcessEnv,
   getSpawnOptionsForBin,
+  resolveWindowsCmdShim,
   selectWindowsBinaryCandidate,
 } from "../src/cliRunner.mjs";
 import {
   createGatewayHandler,
   isDirectEntrypoint,
+  isLoopbackHost,
   resolveDefaultConfigDir,
 } from "../src/server.mjs";
 import { DICT, LANG_OPTIONS } from "../ui/i18n.mjs";
@@ -376,15 +379,33 @@ test('[GW-UNIT-15] cross-platform helpers (Windows where/.cmd/PATH, npx symlinks
     'C:\\tools\\opencode.exe',
   );
 
-  // 2. Spawn options enable shell only for .cmd/.bat on Windows
+  // 2. Spawn options NEVER enable shell: true on Windows (cmd.exe injection protection)
   assert.deepEqual(getSpawnOptionsForBin('C:\\npm\\claude.cmd', { platform: 'win32' }), {
-    shell: true,
     windowsHide: true,
   });
   assert.deepEqual(getSpawnOptionsForBin('C:\\tools\\opencode.exe', { platform: 'win32' }), {
     windowsHide: true,
   });
   assert.deepEqual(getSpawnOptionsForBin('/usr/local/bin/claude', { platform: 'linux' }), {});
+
+  // 2b. Windows .cmd npm shims resolve directly to node + JS entrypoint without cmd.exe
+  const shimResolved = resolveWindowsCmdShim('C:\\npm\\claude.cmd', {
+    platform: 'win32',
+    execPath: 'C:\\Program Files\\nodejs\\node.exe',
+    readFileSyncFn: () => '@ECHO off\r\n"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*\r\n',
+  });
+  assert.deepEqual(shimResolved, {
+    bin: 'C:\\Program Files\\nodejs\\node.exe',
+    prefixArgs: ['C:\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js'],
+  });
+  assert.throws(
+    () =>
+      resolveWindowsCmdShim('C:\\npm\\evil.cmd', {
+        platform: 'win32',
+        readFileSyncFn: () => '@ECHO off\r\ncalc.exe %*\r\n',
+      }),
+    /Refusing to execute Windows batch shim/,
+  );
 
   // 3. Extended PATH on Windows includes APPDATA\npm and deduplicates case-insensitively
   const winPath = buildExtendedPath(undefined, {
@@ -461,14 +482,23 @@ test('[GW-UNIT-19] optional Gateway API Key protects /v1/* (Bearer & x-api-key) 
   const openRes = await invokeHandler(handler, { method: 'GET', url: '/v1/models' });
   assert.equal(openRes.status, 200);
 
-  // 2. Set API key via /v1/config
+  // 2. Set API key via /v1/config (short key rejected; 24+ char key accepted and never echoed back)
+  const shortRes = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/config',
+    body: { apiKey: 'too-short' },
+  });
+  assert.equal(shortRes.status, 400);
+
+  const testKey = 'gw-secret-test-key-0123456789abcdef';
   const setRes = await invokeHandler(handler, {
     method: 'POST',
     url: '/v1/config',
-    body: { apiKey: 'gw-secret-test-key' },
+    body: { apiKey: testKey },
   });
   assert.equal(setRes.status, 200);
-  assert.equal(setRes.json().config.apiKey, 'gw-secret-test-key');
+  assert.equal(setRes.json().apiKeySet, true);
+  assert.equal(setRes.json().config.apiKey, '');
 
   // 3. /health stays open and reports authRequired: true
   const healthRes = await invokeHandler(handler, { method: 'GET', url: '/health' });
@@ -491,7 +521,7 @@ test('[GW-UNIT-19] optional Gateway API Key protects /v1/* (Bearer & x-api-key) 
   const bearerRes = await invokeHandler(handler, {
     method: 'POST',
     url: '/v1/chat/completions',
-    headers: { authorization: 'Bearer gw-secret-test-key' },
+    headers: { authorization: `Bearer ${testKey}` },
     body: { model: 'auto', messages: [{ role: 'user', content: 'hi' }] },
   });
   assert.equal(bearerRes.status, 200);
@@ -500,7 +530,7 @@ test('[GW-UNIT-19] optional Gateway API Key protects /v1/* (Bearer & x-api-key) 
   const xKeyRes = await invokeHandler(handler, {
     method: 'GET',
     url: '/v1/models',
-    headers: { 'x-api-key': 'gw-secret-test-key' },
+    headers: { 'x-api-key': testKey },
   });
   assert.equal(xKeyRes.status, 200);
 
@@ -509,15 +539,242 @@ test('[GW-UNIT-19] optional Gateway API Key protects /v1/* (Bearer & x-api-key) 
     detectFn: () => ({ map: {}, details: {}, checkedAt: '2026-12-27T00:00:00.000Z' }),
     statsLogPath: null,
     configPath: null,
-    apiKey: 'gw-env-locked',
+    apiKey: 'gw-env-locked-secret-0123456789abcdef',
   });
   const envFail = await invokeHandler(envHandler, { method: 'GET', url: '/v1/config' });
   assert.equal(envFail.status, 401);
   const envOk = await invokeHandler(envHandler, {
     method: 'GET',
     url: '/v1/config',
-    headers: { authorization: 'Bearer gw-env-locked' },
+    headers: { authorization: 'Bearer gw-env-locked-secret-0123456789abcdef' },
   });
   assert.equal(envOk.status, 200);
   assert.equal(envOk.json().apiKeyFromEnv, true);
+  assert.equal(envOk.json().apiKeySet, true);
+  assert.equal(envOk.json().config.apiKey, '');
+});
+
+test('[GW-SEC-01] Host/Origin/Content-Type/CORS hardening, crash resilience, model validation, and env hygiene', async () => {
+  const handler = createGatewayHandler({
+    detectFn: () => ({
+      map: { opencode: true, claudecode: true, kiro: true, cursor: true, kilo: true },
+      details: {
+        opencode: { id: 'opencode', bin: 'opencode', installed: true, binPath: '/usr/local/bin/opencode' },
+        claudecode: { id: 'claudecode', bin: 'claude', installed: true, binPath: '/usr/local/bin/claude' },
+        kiro: { id: 'kiro', bin: 'kiro-cli', installed: true, binPath: '/usr/local/bin/kiro-cli' },
+        cursor: { id: 'cursor', bin: 'agent', installed: true, binPath: '/usr/local/bin/agent' },
+        kilo: { id: 'kilo', bin: 'kilo', installed: true, binPath: '/usr/local/bin/kilo' },
+      },
+      checkedAt: '2026-12-27T00:00:00.000Z',
+    }),
+    runCliFn: async () => ({ content: 'ok', model: 'default' }),
+    statsLogPath: null,
+    configPath: null,
+    apiKey: '',
+  });
+
+  // 1. DNS rebinding (Host check)
+  const badHost = await invokeHandler(handler, { url: '/v1/config', headers: { host: 'evil.com:11435' } });
+  assert.equal(badHost.status, 403);
+  const missingHost = await invokeHandler(handler, { url: '/v1/config', headers: { host: undefined } });
+  assert.equal(missingHost.status, 403);
+  for (const goodHost of ['127.0.0.1:11435', 'localhost:11435', '[::1]:11435']) {
+    const ok = await invokeHandler(handler, { url: '/health', headers: { host: goodHost } });
+    assert.equal(ok.status, 200, `Expected 200 for host ${goodHost}`);
+    assert.equal(ok.headers['Access-Control-Allow-Origin'], undefined);
+  }
+
+  // 2. Origin & CORS check
+  const evilOpt = await invokeHandler(handler, {
+    method: 'OPTIONS',
+    url: '/v1/config',
+    headers: { origin: 'https://evil.com' },
+  });
+  assert.equal(evilOpt.status, 403);
+  assert.equal(evilOpt.headers['Access-Control-Allow-Origin'], undefined);
+
+  const evilPost = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/config',
+    headers: { origin: 'https://evil.com', 'content-type': 'text/plain' },
+    body: '{}',
+  });
+  assert.equal(evilPost.status, 403);
+
+  const sameOrigin = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/config',
+    headers: { host: '127.0.0.1:11435', origin: 'http://127.0.0.1:11435', 'content-type': 'application/json' },
+    body: {},
+  });
+  assert.equal(sameOrigin.status, 200);
+  assert.equal(sameOrigin.headers['Access-Control-Allow-Origin'], undefined);
+
+  // Explicit allowedOrigins allowlist echoes only that origin
+  const corsHandler = createGatewayHandler({
+    detectFn: () => ({ map: {}, details: {}, checkedAt: '2026-12-27T00:00:00.000Z' }),
+    statsLogPath: null,
+    configPath: null,
+    allowedOrigins: 'https://trusted.example',
+  });
+  const trustedOpt = await invokeHandler(corsHandler, {
+    method: 'OPTIONS',
+    url: '/v1/config',
+    headers: { origin: 'https://trusted.example' },
+  });
+  assert.equal(trustedOpt.status, 204);
+  assert.equal(trustedOpt.headers['Access-Control-Allow-Origin'], 'https://trusted.example');
+
+  // 3. Content-Type check (415 for text/plain, 200 for empty POST /v1/admin/restart)
+  const textPlain = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/config',
+    headers: { 'content-type': 'text/plain' },
+    body: '{}',
+  });
+  assert.equal(textPlain.status, 415);
+
+  const restartEmpty = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/admin/restart',
+    headers: { 'content-length': '0' },
+  });
+  assert.equal(restartEmpty.status, 200);
+
+  // 4. Crash resilience: GET // and POST null / []
+  const badUrl = await invokeHandler(handler, { method: 'GET', url: '//' });
+  assert.equal(badUrl.status, 400);
+
+  const nullBody = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/chat/completions',
+    body: 'null',
+  });
+  assert.equal(nullBody.status, 400);
+
+  const arrayBody = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/chat/completions',
+    body: '[]',
+  });
+  assert.equal(arrayBody.status, 400);
+
+  // 5. Model flag injection rejected with 400
+  for (const badModel of ['--help', 'claude/--version', 'codex/foo;id', 'opencode/$(whoami)', 'x\n--help']) {
+    const res = await invokeHandler(handler, {
+      method: 'POST',
+      url: '/v1/chat/completions',
+      body: { model: badModel, messages: [{ role: 'user', content: 'hi' }] },
+    });
+    assert.equal(res.status, 400, `Expected 400 for model=${JSON.stringify(badModel)}`);
+  }
+
+  // 6. Kiro & Cursor place `--` before positional prompt
+  const flagPrompt = parseMessages({ messages: [{ role: 'user', content: '--trust-all-tools' }] });
+  const kiroInv = buildInvocation('kiro', flagPrompt);
+  assert.equal(kiroInv.args[kiroInv.args.length - 2], '--');
+  assert.equal(kiroInv.args[kiroInv.args.length - 1], '--trust-all-tools');
+  const cursorInv = buildInvocation('cursor', flagPrompt);
+  assert.equal(cursorInv.args[cursorInv.args.length - 2], '--');
+  assert.equal(cursorInv.args[cursorInv.args.length - 1], '--trust-all-tools');
+
+  // 7. GATEWAY_API_KEY stripped from child process env
+  const childEnv = buildProcessEnv('/usr/bin', null, {
+    baseEnv: { PATH: '/usr/bin', GATEWAY_API_KEY: 'top-secret', OTHER: 'ok' },
+  });
+  assert.equal(childEnv.GATEWAY_API_KEY, undefined);
+  assert.equal(childEnv.OTHER, 'ok');
+});
+
+test('[GW-SEC-02] Concurrency limit (429), unauth /health refresh block, UI security headers, CLI isolation flags, and loopback host guard', async () => {
+  let detectCalls = 0;
+  let releaseCli;
+  const cliGate = new Promise((r) => {
+    releaseCli = r;
+  });
+
+  const handler = createGatewayHandler({
+    maxConcurrent: 2,
+    detectFn: () => {
+      detectCalls += 1;
+      return {
+        map: { opencode: true },
+        details: { opencode: { id: 'opencode', bin: 'opencode', installed: true, binPath: '/usr/local/bin/opencode' } },
+        checkedAt: '2026-12-27T00:00:00.000Z',
+      };
+    },
+    runCliFn: async () => {
+      await cliGate;
+      return { content: 'ok', model: 'default' };
+    },
+    statsLogPath: null,
+    configPath: null,
+    apiKey: 'gw-test-api-key-0123456789abcdef',
+  });
+
+  // 1. /health?refresh=1 does not force re-detection when unauthenticated
+  await invokeHandler(handler, { url: '/health' });
+  assert.equal(detectCalls, 1);
+  await invokeHandler(handler, { url: '/health?refresh=1' });
+  assert.equal(detectCalls, 1);
+  await invokeHandler(handler, {
+    url: '/health?refresh=1',
+    headers: { authorization: 'Bearer gw-test-api-key-0123456789abcdef' },
+  });
+  assert.equal(detectCalls, 2);
+
+  // 2. UI responses include CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy
+  const uiRes = await invokeHandler(handler, { url: '/ui' });
+  assert.equal(uiRes.status, 200);
+  assert.equal(uiRes.headers['X-Frame-Options'], 'DENY');
+  assert.equal(uiRes.headers['X-Content-Type-Options'], 'nosniff');
+  assert.equal(uiRes.headers['Referrer-Policy'], 'no-referrer');
+  assert.match(uiRes.headers['Content-Security-Policy'], /default-src 'self'/);
+
+  // 3. Concurrency limit returns 429 when maxConcurrent is reached
+  const authHeaders = { authorization: 'Bearer gw-test-api-key-0123456789abcdef' };
+  const p1 = invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/chat/completions',
+    headers: authHeaders,
+    body: { model: 'auto', messages: [{ role: 'user', content: '1' }] },
+  });
+  const p2 = invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/chat/completions',
+    headers: authHeaders,
+    body: { model: 'auto', messages: [{ role: 'user', content: '2' }] },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  const p3 = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/chat/completions',
+    headers: authHeaders,
+    body: { model: 'auto', messages: [{ role: 'user', content: '3' }] },
+  });
+  assert.equal(p3.status, 429);
+  releaseCli();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.status, 200);
+  assert.equal(r2.status, 200);
+
+  // 4. Loopback host guard helper
+  assert.equal(isLoopbackHost('127.0.0.1'), true);
+  assert.equal(isLoopbackHost('localhost'), true);
+  assert.equal(isLoopbackHost('::1'), true);
+  assert.equal(isLoopbackHost('[::1]'), true);
+  assert.equal(isLoopbackHost('0.0.0.0'), false);
+  assert.equal(isLoopbackHost('192.168.1.50'), false);
+
+  // 5. CLI isolation flags for claude, mistral, antigravity
+  const parsed = parseMessages({ messages: [{ role: 'user', content: 'hi' }] });
+  const claudeIso = buildInvocation('claudecode', parsed, { toolMode: 'pure', allowUserConfigs: false });
+  assert.ok(claudeIso.args.includes('--strict-mcp-config'));
+  assert.ok(claudeIso.args.includes('--setting-sources'));
+  const vibeIso = buildInvocation('mistral', parsed, { toolMode: 'pure' });
+  assert.ok(vibeIso.args.includes('--approval-policy'));
+  assert.ok(vibeIso.args.includes('--disabled-tools'));
+  const agyIso = buildInvocation('antigravity', parsed, { toolMode: 'pure' });
+  assert.ok(agyIso.args.includes('--sandbox'));
+  assert.ok(agyIso.args.includes('--disable-slash-commands'));
 });

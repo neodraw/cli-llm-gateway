@@ -10,6 +10,7 @@ import path from 'node:path';
 import { CLI_PROVIDERS, PROVIDER_IDS, getProviderInstallCommands } from './presets.mjs';
 import {
   buildInvocation,
+  buildKiloEnv,
   buildOpenCodeEnv,
   extractStreamDelta,
   parseAntigravityModelsOutput,
@@ -37,8 +38,36 @@ export function selectWindowsBinaryCandidate(lines = []) {
 
 export function getSpawnOptionsForBin(bin, { platform = process.platform } = {}) {
   if (platform !== 'win32') return {};
-  const needsShell = /\.(cmd|bat)$/i.test(String(bin || '').trim());
-  return needsShell ? { shell: true, windowsHide: true } : { windowsHide: true };
+  return { windowsHide: true };
+}
+
+/**
+ * Resolves a Windows npm `.cmd`/`.bat` shim to a direct Node invocation (`process.execPath` + JS entrypoint)
+ * so we never spawn `cmd.exe` with `shell: true` (prevents command injection via arguments).
+ */
+export function resolveWindowsCmdShim(
+  bin,
+  { platform = process.platform, readFileSyncFn = fsSync.readFileSync, execPath = process.execPath } = {},
+) {
+  if (platform !== 'win32') return { bin, prefixArgs: [] };
+  const target = String(bin || '').trim();
+  if (!/\.(cmd|bat)$/i.test(target)) return { bin: target, prefixArgs: [] };
+  let content = '';
+  try {
+    content = String(readFileSyncFn(target, 'utf8') || '');
+  } catch (err) {
+    throw new Error(`Cannot read Windows CLI shim "${target}": ${err.message}`);
+  }
+  const dir = path.win32.dirname(target);
+  // Match standard npm/pnpm/yarn `.cmd` shim references like "%dp0%\node_modules\...\cli.js" or "%~dp0\...\cli.mjs"
+  const match = content.match(/"%(?:~?dp0)%[\\/]([^"]+\.(?:m?js|cjs))"/i);
+  if (match) {
+    const scriptPath = path.win32.resolve(dir, match[1]);
+    return { bin: execPath, prefixArgs: [scriptPath] };
+  }
+  throw new Error(
+    `Refusing to execute Windows batch shim "${target}" via cmd.exe shell; install a native .exe or Node JS entrypoint.`,
+  );
 }
 
 export function buildExtendedPath(
@@ -81,6 +110,7 @@ export function buildExtendedPath(
 
 export function buildProcessEnv(extendedPath, extraEnv = null, { platform = process.platform, baseEnv = process.env } = {}) {
   const env = { ...baseEnv, ...(extraEnv || {}) };
+  delete env.GATEWAY_API_KEY;
   if (platform === 'win32') {
     for (const key of Object.keys(env)) {
       if (key.toLowerCase() === 'path' && key !== 'PATH') {
@@ -102,10 +132,119 @@ export function killChildProcess(child) {
       });
       return;
     }
-    child.kill('SIGTERM');
+    const pid = child.pid;
+    const sendSig = (sig) => {
+      if (pid) {
+        try {
+          process.kill(-pid, sig);
+          return;
+        } catch {
+          // Fall back to direct child signal if not a process group leader.
+        }
+      }
+      try {
+        child.kill(sig);
+      } catch {
+        // ignore
+      }
+    };
+    sendSig('SIGTERM');
+    if (child.exitCode === null) {
+      const killer = setTimeout(() => {
+        if (child.exitCode === null) sendSig('SIGKILL');
+      }, 3000);
+      killer.unref?.();
+    }
   } catch {
     // ignore
   }
+}
+
+function execAsyncCapture(bin, args, { timeoutMs = 10_000, env, maxBytes = 2 * 1024 * 1024 } = {}) {
+  return new Promise((resolve) => {
+    let resolved;
+    try {
+      resolved = resolveWindowsCmdShim(bin);
+    } catch {
+      return resolve({ status: 1, stdout: '', stderr: '' });
+    }
+    const child = spawn(resolved.bin, [...resolved.prefixArgs, ...args], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env,
+      detached: process.platform !== 'win32',
+      ...getSpawnOptionsForBin(resolved.bin),
+    });
+    let out = '';
+    let err = '';
+    let settled = false;
+    const done = (status) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ status, stdout: out, stderr: err });
+    };
+    const timer = setTimeout(() => {
+      killChildProcess(child);
+      done(1);
+    }, timeoutMs);
+    timer.unref?.();
+    child.stdout?.on('data', (c) => {
+      if (out.length < maxBytes) out += c.toString('utf8');
+    });
+    child.stderr?.on('data', (c) => {
+      if (err.length < maxBytes) err += c.toString('utf8');
+    });
+    child.on('error', () => done(1));
+    child.on('close', (code) => done(code ?? 1));
+  });
+}
+
+async function findBinaryPathAsync(bin, extendedPath) {
+  const isWin = process.platform === 'win32';
+  const cmd = isWin ? 'where' : 'which';
+  const res = await execAsyncCapture(cmd, [bin], {
+    timeoutMs: 2000,
+    env: buildProcessEnv(extendedPath),
+  });
+  if (res.status !== 0) return null;
+  const lines = String(res.stdout || '').trim().split(/\r?\n/).filter(Boolean);
+  if (lines.length === 0) return null;
+  return isWin ? selectWindowsBinaryCandidate(lines) : lines[0].trim() || null;
+}
+
+export async function detectInstalledClisAsync({ extendedPath = buildExtendedPath(), platform = process.platform } = {}) {
+  const details = {};
+  const map = {};
+  await Promise.all(
+    PROVIDER_IDS.map(async (id) => {
+      const spec = CLI_PROVIDERS[id];
+      const override = process.env[spec.envBinOverride]?.trim() || '';
+      const targetBin = override || spec.bin;
+      let binPath = await findBinaryPathAsync(targetBin, extendedPath);
+      if (!binPath && !override && id === 'cursor') {
+        binPath = await findBinaryPathAsync('cursor-agent', extendedPath);
+      }
+      const installed = Boolean(binPath);
+      const installCommands = getProviderInstallCommands(id, platform);
+      map[id] = installed;
+      details[id] = {
+        id: spec.id,
+        label: spec.label,
+        bin: targetBin,
+        installed,
+        binPath,
+        supportsStreaming: spec.supportsStreaming,
+        supportsImages: spec.supportsImages,
+        supportsLiveModels: Boolean(spec.supportsLiveModels),
+        installHint: installCommands[0]?.cmd || spec.installHint,
+        installCommands,
+        loginHint: spec.loginHint,
+        modelsHint: spec.modelsHint,
+        tierNote: spec.tierNote,
+      };
+    }),
+  );
+  return { map, details, checkedAt: new Date().toISOString() };
 }
 
 function findBinaryPath(bin, extendedPath) {
@@ -263,7 +402,46 @@ export function readOpenCodeGlobalMcpNames() {
   return [];
 }
 
+export async function fetchLiveOpenCodeModelsAsync({ binPath, extendedPath }) {
+  const target = binPath || 'opencode';
+  const res = await execAsyncCapture(target, ['models'], { timeoutMs: 10_000, env: buildProcessEnv(extendedPath) });
+  if (res.status !== 0) return [];
+  return parseOpenCodeModelsOutput(res.stdout || '');
+}
+
+export async function fetchLiveKiloModelsAsync({ binPath, extendedPath }) {
+  const target = binPath || 'kilo';
+  const res = await execAsyncCapture(target, ['models'], { timeoutMs: 10_000, env: buildProcessEnv(extendedPath) });
+  if (res.status !== 0) return [];
+  return parseOpenCodeModelsOutput(res.stdout || '');
+}
+
+export async function fetchLiveCursorModelsAsync({ binPath, extendedPath }) {
+  const target = binPath || 'agent';
+  const res = await execAsyncCapture(target, ['--list-models'], { timeoutMs: 10_000, env: buildProcessEnv(extendedPath) });
+  if (res.status !== 0) return [];
+  return parseCursorModelsOutput(res.stdout || '');
+}
+
+export async function fetchLiveKiroModelsAsync({ binPath, extendedPath }) {
+  const target = binPath || 'kiro-cli';
+  const res = await execAsyncCapture(target, ['chat', '--list-models', '--format', 'json'], {
+    timeoutMs: 10_000,
+    env: buildProcessEnv(extendedPath),
+  });
+  if (res.status !== 0) return [];
+  return parseKiroModelsOutput(res.stdout || '');
+}
+
+export async function fetchLiveAntigravityModelsAsync({ binPath, extendedPath }) {
+  const target = binPath || 'agy';
+  const res = await execAsyncCapture(target, ['models'], { timeoutMs: 15_000, env: buildProcessEnv(extendedPath) });
+  if (res.status !== 0) return [];
+  return parseAntigravityModelsOutput(res.stdout || '');
+}
+
 const MAX_CLI_ERROR_CHARS = 4000;
+const MAX_CLI_OUTPUT_BYTES = 10 * 1024 * 1024;
 
 function trimCliErrorText(text) {
   const clean = stripAnsi(String(text || '')).trim();
@@ -321,6 +499,8 @@ export async function runCliProcess({
     if (provider === 'opencode') {
       const mcpNames = allowUserConfigs ? [] : readOpenCodeGlobalMcpNames();
       extraEnv = buildOpenCodeEnv({ toolMode, allowUserConfigs, globalMcpNames: mcpNames });
+    } else if (provider === 'kilo') {
+      extraEnv = buildKiloEnv({ toolMode, allowUserConfigs });
     }
 
     if (provider !== 'claudecode') {
@@ -344,15 +524,19 @@ export async function runCliProcess({
     });
 
     const { stdout, stderr, code } = await new Promise((resolve, reject) => {
-      const child = spawn(spec.bin, spec.args, {
+      const resolvedExec = resolveWindowsCmdShim(spec.bin);
+      const child = spawn(resolvedExec.bin, [...resolvedExec.prefixArgs, ...spec.args], {
         cwd: runDir,
         stdio: ['pipe', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32',
         env: buildProcessEnv(extendedPath, extraEnv),
-        ...getSpawnOptionsForBin(spec.bin),
+        ...getSpawnOptionsForBin(resolvedExec.bin),
       });
 
       let out = '';
       let err = '';
+      let outBytes = 0;
+      let errBytes = 0;
       let lineBuf = '';
       let settled = false;
 
@@ -379,6 +563,12 @@ export async function runCliProcess({
       }, timeoutMs);
 
       child.stdout.on('data', (chunk) => {
+        outBytes += chunk.length;
+        if (outBytes > MAX_CLI_OUTPUT_BYTES) {
+          killChildProcess(child);
+          finishReject(new Error(`${spec.bin} exceeded stdout limit (${MAX_CLI_OUTPUT_BYTES} bytes)`));
+          return;
+        }
         const str = chunk.toString('utf8');
         out += str;
         if (onDelta && CLI_PROVIDERS[provider]?.supportsStreaming) {
@@ -394,6 +584,12 @@ export async function runCliProcess({
       });
 
       child.stderr.on('data', (chunk) => {
+        errBytes += chunk.length;
+        if (errBytes > MAX_CLI_OUTPUT_BYTES) {
+          killChildProcess(child);
+          finishReject(new Error(`${spec.bin} exceeded stderr limit (${MAX_CLI_OUTPUT_BYTES} bytes)`));
+          return;
+        }
         err += chunk.toString('utf8');
       });
 
@@ -406,10 +602,13 @@ export async function runCliProcess({
         resolve({ stdout: out, stderr: err, code: exitCode });
       });
 
-      if (spec.stdinData !== undefined) {
-        child.stdin.write(spec.stdinData);
+      if (child.stdin) {
+        child.stdin.on('error', () => {});
+        if (spec.stdinData !== undefined) {
+          child.stdin.write(spec.stdinData);
+        }
+        child.stdin.end();
       }
-      child.stdin.end();
     });
 
     if (code !== 0) {

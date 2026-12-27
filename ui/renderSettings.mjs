@@ -12,7 +12,7 @@ export function renderSettingsTab({ state, esc, ico }) {
     (p) => p.installed && state.config?.providers?.[p.id]?.enabled !== false,
   );
 
-  const savedApiKey = state.apiKeyFromEnv ? (state.apiKey || '') : (state.config?.apiKey || '');
+  const savedApiKey = state.apiKeyFromEnv ? (state.apiKey || '') : (state.apiKey || state.config?.apiKey || '');
   const draftApiKey = state.apiKeyDraft !== undefined && state.apiKeyDraft !== null ? state.apiKeyDraft : savedApiKey;
   const apiKeyDirty = !state.apiKeyFromEnv && draftApiKey.trim() !== savedApiKey.trim();
   const apiKeyCopied = Boolean(draftApiKey.trim()) && state.copiedId === draftApiKey.trim();

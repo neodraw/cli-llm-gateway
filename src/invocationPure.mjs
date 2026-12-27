@@ -7,16 +7,28 @@ import {
   normalizeToolMode,
 } from './routingPure.mjs';
 
+const MODEL_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._:-]*(?:\/[A-Za-z0-9][A-Za-z0-9._:-]*)*$/;
+
+export function isValidModelId(raw) {
+  if (raw === undefined || raw === null || raw === '') return true;
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  if (trimmed.length > 129) return false;
+  return MODEL_ID_REGEX.test(trimmed);
+}
+
 /**
  * Parses OpenAI `messages` preserving multi-turn dialogue (system / user / assistant)
  * and extracting inline base64 images (`image_url`).
  */
 export function parseMessages(body = {}) {
+  const safeBody = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
   const systemParts = [];
   const turns = [];
   const images = [];
 
-  for (const msg of Array.isArray(body.messages) ? body.messages : []) {
+  for (const msg of Array.isArray(safeBody.messages) ? safeBody.messages : []) {
     const role = String(msg?.role || 'user').toLowerCase();
     const content = msg?.content;
     const textChunks = [];
@@ -67,9 +79,9 @@ export function parseMessages(body = {}) {
     ? `${systemPrompt}\n\n---\n${conversationPrompt}`
     : conversationPrompt;
 
-  const { model: cleanRawModel, reasoningEffort: modelReasoning } = extractReasoningFromModelId(body.model);
+  const { model: cleanRawModel, reasoningEffort: modelReasoning } = extractReasoningFromModelId(safeBody.model);
   const bodyReasoning = normalizeReasoningEffort(
-    body.reasoning_effort ?? (typeof body.reasoning === 'string' ? body.reasoning : body.reasoning?.effort),
+    safeBody.reasoning_effort ?? (typeof safeBody.reasoning === 'string' ? safeBody.reasoning : safeBody.reasoning?.effort),
   );
   const reasoningEffort = modelReasoning || bodyReasoning;
 
@@ -78,7 +90,7 @@ export function parseMessages(body = {}) {
     conversationPrompt,
     combinedPrompt,
     images,
-    stream: Boolean(body.stream),
+    stream: Boolean(safeBody.stream),
     rawModel: cleanRawModel,
     reasoningEffort,
   };
@@ -143,6 +155,29 @@ export function buildOpenCodeEnv({ toolMode = 'pure', allowUserConfigs = false, 
 }
 
 /**
+ * Builds isolated environment variables for Kilo Code (OpenCode-derived CLI) according to toolMode and allowUserConfigs.
+ */
+export function buildKiloEnv({ toolMode = 'pure', allowUserConfigs = false } = {}) {
+  const mode = normalizeToolMode(toolMode);
+  const configObj = {
+    permission:
+      mode === 'safe-web'
+        ? { '*': 'deny', webfetch: 'allow', websearch: 'allow' }
+        : { '*': 'deny' },
+  };
+  const serialized = JSON.stringify(configObj);
+  const env = {
+    KILO_CONFIG_CONTENT: serialized,
+    OPENCODE_CONFIG_CONTENT: serialized,
+  };
+  if (!allowUserConfigs) {
+    env.OPENCODE_DISABLE_CLAUDE_CODE = '1';
+    env.KILO_DISABLE_CLAUDE_CODE = '1';
+  }
+  return env;
+}
+
+/**
  * Builds the CLI command invocation spec for a given provider.
  * Defaults to `pure` mode (no tools) and isolated user configs; `safe-web` enables read-only web search/fetch only.
  */
@@ -172,6 +207,9 @@ export function buildInvocation(
       args.push('--tools', 'WebSearch,WebFetch', '--allowedTools', 'WebSearch,WebFetch');
     } else {
       args.push('--tools', '');
+    }
+    if (!allowUserConfigs) {
+      args.push('--strict-mcp-config', '--setting-sources', '');
     }
     args.push(
       '--system-prompt',
@@ -219,14 +257,24 @@ export function buildInvocation(
   if (provider === 'antigravity') {
     const imgHint =
       imagePaths.length > 0 ? `\n\nAttached image files:\n${imagePaths.map((p) => `- ${p}`).join('\n')}` : '';
-    const args = ['-p', `${parsed.combinedPrompt}${imgHint}`, '--output-format', streaming ? 'stream-json' : 'json'];
+    const args = [
+      '-p',
+      `${parsed.combinedPrompt}${imgHint}`,
+      '--output-format',
+      streaming ? 'stream-json' : 'json',
+      '--sandbox',
+      '--disable-slash-commands',
+    ];
+    if (mode === 'pure') args.push('--mode', 'plan');
     if (model) args.push('--model', model);
     return { bin, args };
   }
 
   if (provider === 'mistral') {
     const args = ['-p', parsed.combinedPrompt, '--output', streaming ? 'streaming' : 'json'];
-    if (mode === 'pure') args.push('--max-turns', '1');
+    if (mode === 'pure') {
+      args.push('--max-turns', '1', '--approval-policy', 'ask', '--disabled-tools', '*');
+    }
     if (model) args.push('--model', model);
     if (mappedReasoning) args.push('--thinking', mappedReasoning);
     return { bin, args };
@@ -235,14 +283,16 @@ export function buildInvocation(
   if (provider === 'kiro') {
     const trustTools = mode === 'safe-web' ? '--trust-tools=web_search,web_fetch' : '--trust-tools=';
     const args = ['chat', '--no-interactive', trustTools];
+    if (!allowUserConfigs) args.push('--workspace-trust=untrusted');
     if (model) args.push('--model', model);
     if (mappedReasoning) args.push('--effort', mappedReasoning);
-    args.push(parsed.combinedPrompt);
+    args.push('--', parsed.combinedPrompt);
     return { bin, args };
   }
 
   if (provider === 'kilo') {
-    const args = ['run', '--auto', '--format', 'json'];
+    const args = ['run', '--format', 'json'];
+    if (!allowUserConfigs) args.push('--pure');
     if (model) args.push('--model', model);
     if (mappedReasoning) args.push('--variant', mappedReasoning);
     for (const p of imagePaths) args.push('--file', p);
@@ -251,11 +301,11 @@ export function buildInvocation(
   }
 
   if (provider === 'cursor') {
-    const args = ['-p', '--trust', '--output-format', streaming ? 'stream-json' : 'json'];
+    const args = ['-p', '--trust', '--sandbox', 'enabled', '--output-format', streaming ? 'stream-json' : 'json'];
     if (streaming) args.push('--stream-partial-output');
     if (mode === 'pure') args.push('--mode', 'ask');
     if (model) args.push('--model', model);
-    args.push(parsed.combinedPrompt);
+    args.push('--', parsed.combinedPrompt);
     return { bin, args };
   }
 

@@ -51,6 +51,7 @@ export function createGatewayApi({ state, render, showToast, saveUiState, saveSt
       const cfgRes = await cfgRaw.json();
       state.authLocked = false;
       state.apiKeyFromEnv = Boolean(cfgRes?.apiKeyFromEnv);
+      state.apiKeySet = Boolean(cfgRes?.apiKeySet);
 
       const [cliRes, presetsRes, statsRes, modelsRes, autoRes] = await Promise.all([
         apiFetch(`/v1/cli${qRefresh}`).then((r) => r.json()),
@@ -151,6 +152,7 @@ export function createGatewayApi({ state, render, showToast, saveUiState, saveSt
       const json = await res.json();
       if (!res.ok || !json.ok) throw new Error(json?.error?.message || 'save_failed');
       state.config = json.config;
+      state.apiKeySet = Boolean(json.apiKeySet);
       state.apiKey = cleanKey;
       saveStoredApiKey(cleanKey);
       showToast(t(state.lang, 'savedToast'));
@@ -197,7 +199,10 @@ export function createGatewayApi({ state, render, showToast, saveUiState, saveSt
   async function triggerRestart() {
     showToast(t(state.lang, 'restartingToast'));
     try {
-      await apiFetch('/v1/admin/restart', { method: 'POST' });
+      await apiFetch('/v1/admin/restart', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
     } catch {
       // Connection may close immediately as the process exits.
     }

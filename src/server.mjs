@@ -23,13 +23,14 @@ import { executeChatCompletion } from './chatHandler.mjs';
 import {
   buildExtendedPath,
   detectInstalledClis,
-  fetchLiveAntigravityModels,
+  detectInstalledClisAsync,
+  fetchLiveAntigravityModelsAsync,
   fetchLiveCodexModels,
-  fetchLiveCursorModels,
-  fetchLiveKiloModels,
-  fetchLiveKiroModels,
+  fetchLiveCursorModelsAsync,
+  fetchLiveKiloModelsAsync,
+  fetchLiveKiroModelsAsync,
   fetchLiveMistralModels,
-  fetchLiveOpenCodeModels,
+  fetchLiveOpenCodeModelsAsync,
   runCliProcess,
 } from './cliRunner.mjs';
 import { createConfigStore } from './configStore.mjs';
@@ -97,9 +98,31 @@ export function isDirectEntrypoint(
   return platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
-const DEFAULT_HOST = process.env.HOST || '127.0.0.1';
+const DEFAULT_HOST = process.env.GATEWAY_HOST || '127.0.0.1';
 const DEFAULT_PORT = Number(process.env.PORT || 11435);
+const MIN_API_KEY_LENGTH = 24;
+const AUTH_FAIL_WINDOW_MS = 60_000;
+const AUTH_FAIL_MAX = 20;
+
+export function isLoopbackHost(host) {
+  const h = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1';
+}
+
+function redactConfigForApi(cfg) {
+  if (!cfg || typeof cfg !== 'object') return cfg;
+  return { ...cfg, apiKey: '' };
+}
+
+const UI_SECURITY_HEADERS = Object.freeze({
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Content-Security-Policy':
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'",
+});
 const DEFAULT_TIMEOUT_MS = Number(process.env.TIMEOUT_MS || 180_000);
+const DEFAULT_MAX_CONCURRENT = Math.max(1, Number(process.env.GATEWAY_MAX_CONCURRENT || 4));
 const CLI_CACHE_TTL_MS = Number(process.env.CLI_CACHE_TTL_MS || 30_000);
 const LIVE_MODELS_TTL_MS = Number(process.env.LIVE_MODELS_TTL_MS || 300_000);
 const DEFAULT_CONFIG_DIR = resolveDefaultConfigDir();
@@ -118,14 +141,32 @@ const DEFAULT_MODELS_CACHE_PATH =
 
 export { detectInstalledClis };
 
-function sendJson(res, status, body) {
+function sendJson(res, status, body, extraHeaders = null) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-Key',
+    ...(extraHeaders || {}),
   });
   res.end(JSON.stringify(body));
+}
+
+function parseAllowedOrigins(raw) {
+  const list = Array.isArray(raw) ? raw : String(raw || '').split(',');
+  return new Set(list.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean));
+}
+
+function getAllowedHosts(req, configuredHost, configuredPort) {
+  const effectivePort = Number(configuredPort) || req?.socket?.localPort || DEFAULT_PORT;
+  const hosts = new Set([
+    `127.0.0.1:${effectivePort}`,
+    `localhost:${effectivePort}`,
+    `[::1]:${effectivePort}`,
+  ]);
+  const h = String(configuredHost || '').trim().toLowerCase();
+  if (h && h !== '0.0.0.0' && h !== '::') {
+    const formatted = h.includes(':') && !h.startsWith('[') ? `[${h}]` : h;
+    hosts.add(`${formatted}:${effectivePort}`);
+  }
+  return hosts;
 }
 
 function extractRequestApiKey(req) {
@@ -153,36 +194,54 @@ function readJson(req, maxBytes = 25 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    let tooLarge = false;
     req.on('data', (chunk) => {
+      if (tooLarge) return;
       size += chunk.length;
       if (size > maxBytes) {
-        reject(new Error('Request body too large'));
-        req.destroy();
+        tooLarge = true;
+        chunks.length = 0;
+        const err = new Error('Request body too large');
+        err.status = 413;
+        reject(err);
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (tooLarge) return;
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          const err = new Error('Invalid JSON body: expected a JSON object');
+          err.status = 400;
+          reject(err);
+          return;
+        }
+        resolve(parsed);
       } catch (err) {
-        reject(new Error(`Invalid JSON body: ${err.message}`));
+        const parseErr = new Error(`Invalid JSON body: ${err.message}`);
+        parseErr.status = 400;
+        reject(parseErr);
       }
     });
-    req.on('error', reject);
+    req.on('error', (err) => {
+      if (!tooLarge) reject(err);
+    });
   });
 }
 
 export function createGatewayHandler({
   timeoutMs = DEFAULT_TIMEOUT_MS,
-  detectFn = detectInstalledClis,
+  maxConcurrent = DEFAULT_MAX_CONCURRENT,
+  detectFn = detectInstalledClisAsync,
   runCliFn = runCliProcess,
-  liveOpenCodeModelsFn = fetchLiveOpenCodeModels,
-  liveKiloModelsFn = fetchLiveKiloModels,
-  liveCursorModelsFn = fetchLiveCursorModels,
-  liveKiroModelsFn = fetchLiveKiroModels,
+  liveOpenCodeModelsFn = fetchLiveOpenCodeModelsAsync,
+  liveKiloModelsFn = fetchLiveKiloModelsAsync,
+  liveCursorModelsFn = fetchLiveCursorModelsAsync,
+  liveKiroModelsFn = fetchLiveKiroModelsAsync,
   liveCodexModelsFn = fetchLiveCodexModels,
-  liveAntigravityModelsFn = fetchLiveAntigravityModels,
+  liveAntigravityModelsFn = fetchLiveAntigravityModelsAsync,
   liveMistralModelsFn = fetchLiveMistralModels,
   statsLogPath = DEFAULT_STATS_LOG_PATH,
   configPath = DEFAULT_CONFIG_PATH,
@@ -191,8 +250,12 @@ export function createGatewayHandler({
   apiKey: envApiKeyOption = process.env.GATEWAY_API_KEY || '',
   warmPool: warmPoolOption = null,
   onRestart = null,
+  host: gatewayHost = DEFAULT_HOST,
+  port: gatewayPort = DEFAULT_PORT,
+  allowedOrigins: allowedOriginsOption = process.env.GATEWAY_ALLOWED_ORIGINS || '',
 } = {}) {
   const envApiKey = String(envApiKeyOption || '').trim();
+  const allowedOriginSet = parseAllowedOrigins(allowedOriginsOption);
   const envWarmEnabled =
     process.env.WARM_POOL_ENABLED === '1' || String(process.env.WARM_POOL_ENABLED || '').toLowerCase() === 'true';
   const envWarmTtlMs = Number(process.env.WARM_POOL_TTL_MS || 0);
@@ -200,9 +263,12 @@ export function createGatewayHandler({
   const extendedPath = buildExtendedPath();
   let cachedDetection = null;
   let cacheExpiresAt = 0;
+  let detectionInFlight = null;
   let cachedLiveModels = null;
   let liveModelsExpiresAt = 0;
   let paused = false;
+  let activeChatRequests = 0;
+  const authFailures = [];
 
   if (modelsCachePath) {
     try {
@@ -228,17 +294,26 @@ export function createGatewayHandler({
     };
   }
 
-  function getDetection(forceRefresh = false) {
+  async function getDetection(forceRefresh = false) {
     const now = Date.now();
     if (!forceRefresh && cachedDetection && now < cacheExpiresAt) {
       return cachedDetection;
     }
-    cachedDetection = detectFn({ extendedPath });
-    cacheExpiresAt = now + CLI_CACHE_TTL_MS;
-    return cachedDetection;
+    if (!detectionInFlight) {
+      detectionInFlight = Promise.resolve(detectFn({ extendedPath }))
+        .then((res) => {
+          cachedDetection = res;
+          cacheExpiresAt = Date.now() + CLI_CACHE_TTL_MS;
+          return res;
+        })
+        .finally(() => {
+          detectionInFlight = null;
+        });
+    }
+    return detectionInFlight;
   }
 
-  function getLiveModels(det, forceRefresh = false, targetProvider = null) {
+  async function getLiveModels(det, forceRefresh = false, targetProvider = null) {
     const now = Date.now();
     if (!forceRefresh && cachedLiveModels && now < liveModelsExpiresAt) {
       if (!targetProvider || Array.isArray(cachedLiveModels[targetProvider])) {
@@ -246,44 +321,69 @@ export function createGatewayHandler({
       }
     }
     const out = { ...(cachedLiveModels || {}) };
+    const tasks = [];
     if ((!targetProvider || targetProvider === 'opencode') && det.map.opencode) {
-      out.opencode = liveOpenCodeModelsFn({
-        binPath: det.details.opencode?.binPath || 'opencode',
-        extendedPath,
-      });
+      tasks.push(
+        Promise.resolve(
+          liveOpenCodeModelsFn({ binPath: det.details.opencode?.binPath || 'opencode', extendedPath }),
+        ).then((v) => {
+          out.opencode = v;
+        }),
+      );
     }
     if ((!targetProvider || targetProvider === 'kilo') && det.map.kilo) {
-      out.kilo = liveKiloModelsFn({
-        binPath: det.details.kilo?.binPath || 'kilo',
-        extendedPath,
-      });
+      tasks.push(
+        Promise.resolve(
+          liveKiloModelsFn({ binPath: det.details.kilo?.binPath || 'kilo', extendedPath }),
+        ).then((v) => {
+          out.kilo = v;
+        }),
+      );
     }
     if ((!targetProvider || targetProvider === 'cursor') && det.map.cursor) {
-      out.cursor = liveCursorModelsFn({
-        binPath: det.details.cursor?.binPath || 'agent',
-        extendedPath,
-      });
+      tasks.push(
+        Promise.resolve(
+          liveCursorModelsFn({ binPath: det.details.cursor?.binPath || 'agent', extendedPath }),
+        ).then((v) => {
+          out.cursor = v;
+        }),
+      );
     }
     if ((!targetProvider || targetProvider === 'kiro') && det.map.kiro) {
-      out.kiro = liveKiroModelsFn({
-        binPath: det.details.kiro?.binPath || 'kiro-cli',
-        extendedPath,
-      });
+      tasks.push(
+        Promise.resolve(
+          liveKiroModelsFn({ binPath: det.details.kiro?.binPath || 'kiro-cli', extendedPath }),
+        ).then((v) => {
+          out.kiro = v;
+        }),
+      );
     }
     if ((!targetProvider || targetProvider === 'codex') && det.map.codex) {
-      out.codex = liveCodexModelsFn();
+      tasks.push(
+        Promise.resolve(liveCodexModelsFn()).then((v) => {
+          out.codex = v;
+        }),
+      );
     }
     if ((!targetProvider || targetProvider === 'antigravity') && det.map.antigravity) {
-      out.antigravity = liveAntigravityModelsFn({
-        binPath: det.details.antigravity?.binPath || 'agy',
-        extendedPath,
-      });
+      tasks.push(
+        Promise.resolve(
+          liveAntigravityModelsFn({ binPath: det.details.antigravity?.binPath || 'agy', extendedPath }),
+        ).then((v) => {
+          out.antigravity = v;
+        }),
+      );
     }
     if ((!targetProvider || targetProvider === 'mistral') && det.map.mistral) {
-      out.mistral = liveMistralModelsFn();
+      tasks.push(
+        Promise.resolve(liveMistralModelsFn()).then((v) => {
+          out.mistral = v;
+        }),
+      );
     }
+    await Promise.all(tasks);
     cachedLiveModels = out;
-    liveModelsExpiresAt = now + LIVE_MODELS_TTL_MS;
+    liveModelsExpiresAt = Date.now() + LIVE_MODELS_TTL_MS;
     if (modelsCachePath) {
       fs.mkdir(path.dirname(modelsCachePath), { recursive: true })
         .then(() =>
@@ -299,20 +399,68 @@ export function createGatewayHandler({
   }
 
   return async function handleGatewayRequest(req, res) {
-    const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
-    const pathname = urlObj.pathname;
-    const refresh = urlObj.searchParams.get('refresh') === '1';
+    let corsHeaders = null;
+    const replyJson = (status, body) => sendJson(res, status, body, corsHeaders);
 
-    if (req.method === 'OPTIONS') {
-      return sendJson(res, 204, {});
-    }
+    try {
+      const rawHost = String(req.headers?.host || '').trim().toLowerCase();
+      const allowedHosts = getAllowedHosts(req, gatewayHost, gatewayPort);
+      if (!rawHost || !allowedHosts.has(rawHost)) {
+        return sendJson(res, 403, { error: { message: 'Forbidden host' } });
+      }
+
+      const rawOrigin = String(req.headers?.origin || '').trim();
+      if (rawOrigin) {
+        const lowerOrigin = rawOrigin.toLowerCase();
+        const isSameOrigin = lowerOrigin === `http://${rawHost}`;
+        const isExplicitAllowed = allowedOriginSet.has(lowerOrigin);
+        if (!isSameOrigin && !isExplicitAllowed) {
+          return sendJson(res, 403, { error: { message: 'Forbidden origin' } });
+        }
+        if (isExplicitAllowed) {
+          corsHeaders = {
+            'Access-Control-Allow-Origin': rawOrigin,
+            'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-Key',
+            Vary: 'Origin',
+          };
+        }
+      }
+
+      if (req.method === 'OPTIONS') {
+        return replyJson(204, {});
+      }
+
+      if (req.method === 'POST') {
+        const contentLength = req.headers?.['content-length'];
+        const hasBody =
+          (contentLength !== undefined && String(contentLength).trim() !== '0') ||
+          Boolean(req.headers?.['transfer-encoding']);
+        const contentType = String(req.headers?.['content-type'] || '').trim();
+        if ((hasBody || contentType) && !/^application\/json\b/i.test(contentType)) {
+          return replyJson(415, { error: { message: 'Content-Type must be application/json' } });
+        }
+      }
+
+      let urlObj;
+      try {
+        urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+      } catch {
+        return replyJson(400, { error: { message: 'Invalid request URL' } });
+      }
+      const pathname = urlObj.pathname;
+      const refresh = urlObj.searchParams.get('refresh') === '1';
 
     // 1. Static dashboard UI assets (/ui/*)
     const uiAsset = req.method === 'GET' ? resolveUiAsset(pathname) : null;
     if (uiAsset) {
       try {
         const content = await fs.readFile(uiAsset.filePath, 'utf8');
-        res.writeHead(200, { 'Content-Type': uiAsset.mime, 'Cache-Control': 'no-cache' });
+        res.writeHead(200, {
+          'Content-Type': uiAsset.mime,
+          'Cache-Control': 'no-cache',
+          ...UI_SECURITY_HEADERS,
+        });
         res.end(content);
       } catch (err) {
         if (err?.code === 'ENOENT') {
@@ -335,10 +483,11 @@ export function createGatewayHandler({
 
     // Public health endpoint (always accessible for liveness checks & UI auth status).
     if (req.method === 'GET' && (pathname === '/health' || pathname === '/api/cli-vlm/status')) {
-      const det = getDetection(refresh);
+      const canRefresh = refresh && (!activeApiKey || isRequestAuthorized(req, activeApiKey));
+      const det = await getDetection(canRefresh);
       const eff = getEffectiveAvailableMap(det.map, configStore.get().providers);
       const effWarm = getEffectiveWarmPoolConfig();
-      return sendJson(res, 200, {
+      return replyJson(200, {
         ok: true,
         service: 'cli-llm-gateway',
         paused,
@@ -357,7 +506,21 @@ export function createGatewayHandler({
 
     // Optional Gateway API key protection for all /v1/*, /api/*, and JSON root endpoints.
     if (activeApiKey && !isRequestAuthorized(req, activeApiKey)) {
-      return sendJson(res, 401, {
+      const now = Date.now();
+      while (authFailures.length > 0 && now - authFailures[0] > AUTH_FAIL_WINDOW_MS) {
+        authFailures.shift();
+      }
+      authFailures.push(now);
+      if (authFailures.length > AUTH_FAIL_MAX) {
+        return replyJson(429, {
+          error: {
+            message: 'Too many failed authentication attempts. Try again later.',
+            type: 'rate_limit_error',
+            status: 429,
+          },
+        });
+      }
+      return replyJson(401, {
         error: {
           message: 'Unauthorized: valid API key required (Authorization: Bearer <key> or x-api-key)',
           type: 'authentication_error',
@@ -367,9 +530,9 @@ export function createGatewayHandler({
     }
 
     if (req.method === 'GET' && (pathname === '/' || pathname === '/v1' || pathname === '/v1/')) {
-      const det = getDetection(refresh);
+      const det = await getDetection(refresh);
       const eff = getEffectiveAvailableMap(det.map, configStore.get().providers);
-      return sendJson(res, 200, {
+      return replyJson(200, {
         ok: true,
         service: 'cli-llm-gateway',
         paused,
@@ -395,9 +558,9 @@ export function createGatewayHandler({
       try {
         const body = await readJson(req);
         paused = typeof body.paused === 'boolean' ? body.paused : !paused;
-        return sendJson(res, 200, { ok: true, paused });
+        return replyJson(200, { ok: true, paused });
       } catch (err) {
-        return sendJson(res, 400, { error: { message: err.message } });
+        return replyJson(err?.status || 400, { error: { message: err.message } });
       }
     }
 
@@ -407,12 +570,12 @@ export function createGatewayHandler({
         const target = typeof body.provider === 'string' && body.provider.trim() ? body.provider.trim() : null;
         await warmPool.cooldown(target);
         const effWarm = getEffectiveWarmPoolConfig();
-        return sendJson(res, 200, {
+        return replyJson(200, {
           ok: true,
           warmPool: { enabled: effWarm.enabled, ttlMs: effWarm.ttlMs, ...warmPool.status() },
         });
       } catch (err) {
-        return sendJson(res, 400, { error: { message: err.message } });
+        return replyJson(err?.status || 400, { error: { message: err.message } });
       }
     }
 
@@ -446,11 +609,29 @@ export function createGatewayHandler({
     // 3. Persistent provider config
     if (pathname === '/v1/config' || pathname === '/api/cli/config') {
       if (req.method === 'GET') {
-        return sendJson(res, 200, { ok: true, config: configStore.get(), apiKeyFromEnv: Boolean(envApiKey) });
+        const cfg = configStore.get();
+        return replyJson(200, {
+          ok: true,
+          config: redactConfigForApi(cfg),
+          apiKeySet: Boolean(activeApiKey),
+          apiKeyFromEnv: Boolean(envApiKey),
+        });
       }
       if (req.method === 'POST') {
         try {
           const patch = await readJson(req);
+          if (patch?.apiKey !== undefined) {
+            const candidate = String(patch.apiKey || '').trim();
+            if (candidate && candidate.length < MIN_API_KEY_LENGTH) {
+              return replyJson(400, {
+                error: {
+                  message: `API key must be at least ${MIN_API_KEY_LENGTH} characters long`,
+                  type: 'invalid_request_error',
+                  status: 400,
+                },
+              });
+            }
+          }
           const next = await configStore.update(patch);
           if (patch?.warmPool && !next.warmPool?.enabled && !envWarmEnabled) {
             await warmPool.cooldown();
@@ -459,18 +640,23 @@ export function createGatewayHandler({
               await warmPool.cooldown(provId);
             }
           }
-          return sendJson(res, 200, { ok: true, config: next, apiKeyFromEnv: Boolean(envApiKey) });
+          return replyJson(200, {
+            ok: true,
+            config: redactConfigForApi(next),
+            apiKeySet: Boolean(envApiKey || next.apiKey),
+            apiKeyFromEnv: Boolean(envApiKey),
+          });
         } catch (err) {
-          return sendJson(res, 400, { error: { message: err.message } });
+          return replyJson(err?.status || 400, { error: { message: err.message } });
         }
       }
     }
 
     // 4. CLI discovery
     if (req.method === 'GET' && (pathname === '/v1/cli' || pathname === '/api/cli/providers')) {
-      const det = getDetection(refresh);
+      const det = await getDetection(refresh);
       const eff = getEffectiveAvailableMap(det.map, configStore.get().providers);
-      return sendJson(res, 200, {
+      return replyJson(200, {
         ok: true,
         checkedAt: det.checkedAt,
         available: PROVIDER_IDS.filter((id) => eff[id]),
@@ -479,29 +665,28 @@ export function createGatewayHandler({
     }
 
     if (req.method === 'GET' && (pathname === '/v1/presets' || pathname === '/api/cli/presets')) {
-      const det = getDetection(refresh);
+      const det = await getDetection(refresh);
       const eff = getEffectiveAvailableMap(det.map, configStore.get().providers);
       const onlyAvailable = urlObj.searchParams.get('available') === '1';
-      return sendJson(res, 200, {
+      return replyJson(200, {
         ok: true,
         presets: buildPresetsList({ availableProviders: eff, onlyAvailable }),
       });
     }
 
     if (req.method === 'GET' && (pathname === '/v1/stats' || pathname === '/api/cli/stats')) {
-      return sendJson(res, 200, stats.snapshot());
+      return replyJson(200, stats.snapshot());
     }
 
     const modelsMatch = parseProviderFromModelsPath(pathname);
     if (req.method === 'GET' && modelsMatch) {
-      const det = getDetection(refresh);
+      const det = await getDetection(refresh);
       const eff = getEffectiveAvailableMap(det.map, configStore.get().providers);
       const includeLive = urlObj.searchParams.get('live') === '1';
       const liveModelsByProvider = includeLive
-        ? getLiveModels(det, refresh, modelsMatch.provider)
+        ? await getLiveModels(det, refresh, modelsMatch.provider)
         : cachedLiveModels;
-      return sendJson(
-        res,
+      return replyJson(
         200,
         buildOpenAiModelsList({
           availableProviders: eff,
@@ -526,28 +711,50 @@ export function createGatewayHandler({
       return sendJson(res, 503, { error: { message: 'Gateway is paused from dashboard', status: 503 } });
     }
 
-    const det = getDetection(false);
     let body;
     try {
       body = await readJson(req);
     } catch (err) {
-      return sendJson(res, 400, { error: { message: err.message } });
+      return replyJson(err?.status || 400, { error: { message: err.message } });
     }
 
-    return executeChatCompletion({
-      res,
-      body,
-      pathProvider: chatMatch.provider,
-      det,
-      currentCfg: configStore.get(),
-      runCliFn,
-      warmPool,
-      warmPoolCfg: getEffectiveWarmPoolConfig(),
-      extendedPath,
-      timeoutMs,
-      stats,
-      sendJson,
-    });
+    const det = await getDetection(false);
+
+    if (activeChatRequests >= maxConcurrent) {
+      return replyJson(429, {
+        error: {
+          message: `Too many concurrent requests (limit: ${maxConcurrent})`,
+          type: 'rate_limit_error',
+          status: 429,
+        },
+      });
+    }
+
+    activeChatRequests += 1;
+    try {
+      return await executeChatCompletion({
+        res,
+        body,
+        pathProvider: chatMatch.provider,
+        det,
+        currentCfg: configStore.get(),
+        runCliFn,
+        warmPool,
+        warmPoolCfg: getEffectiveWarmPoolConfig(),
+        extendedPath,
+        timeoutMs,
+        stats,
+        sendJson: (r, status, payload) => sendJson(r, status, payload, corsHeaders),
+        corsHeaders,
+      });
+    } finally {
+      activeChatRequests -= 1;
+    }
+    } catch (err) {
+      if (!res.writableEnded) {
+        return sendJson(res, 500, { error: { message: 'Internal server error' } });
+      }
+    }
   };
 }
 
@@ -587,7 +794,7 @@ if (isMain) {
     console.log('  cli-llm-gateway --help       Show this help');
     console.log('');
     console.log('Environment variables:');
-    console.log('  HOST=127.0.0.1   PORT=11435   TIMEOUT_MS=180000');
+    console.log('  GATEWAY_HOST=127.0.0.1   PORT=11435   TIMEOUT_MS=180000   GATEWAY_API_KEY=...   GATEWAY_MAX_CONCURRENT=4');
     process.exit(0);
   }
   if (subcmd === 'install') {
@@ -608,6 +815,14 @@ if (isMain) {
     await uninstallAutostart();
     console.log('CLI LLM Gateway autostart removed.');
     process.exit(0);
+  }
+
+  const startupCfg = createConfigStore(DEFAULT_CONFIG_PATH).get();
+  const hasStartupKey = Boolean(String(process.env.GATEWAY_API_KEY || '').trim() || startupCfg.apiKey);
+  if (!isLoopbackHost(DEFAULT_HOST) && !hasStartupKey) {
+    console.error(`ERROR: Refusing to bind non-loopback address "${DEFAULT_HOST}" without an API key.`);
+    console.error('  Set GATEWAY_API_KEY (24+ chars) or configure an API key before exposing the gateway on the network.');
+    process.exit(1);
   }
 
   const isSupervised = Boolean(
