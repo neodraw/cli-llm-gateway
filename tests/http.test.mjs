@@ -776,5 +776,224 @@ test('[GW-SEC-02] Concurrency limit (429), unauth /health refresh block, UI secu
   assert.ok(vibeIso.args.includes('--disabled-tools'));
   const agyIso = buildInvocation('antigravity', parsed, { toolMode: 'pure' });
   assert.ok(agyIso.args.includes('--sandbox'));
-  assert.ok(agyIso.args.includes('--disable-slash-commands'));
+  assert.ok(agyIso.args.includes('--mode'));
+  assert.equal(agyIso.args[agyIso.args.indexOf('--mode') + 1], 'plan');
+});
+
+test('[GW-SEC-03] LAN (Wi-Fi) access guard, private Host allowlist, and CORS pending -> approve -> revoke flow', async () => {
+  const apiKey = 'gw-lan-secret-key-0123456789abcdef';
+  const auth = { authorization: `Bearer ${apiKey}` };
+  const handler = createGatewayHandler({
+    detectFn: () => ({ map: {}, details: {}, checkedAt: '2026-12-27T00:00:00.000Z' }),
+    statsLogPath: null,
+    configPath: null,
+    apiKey: '',
+  });
+
+  // 1. Cannot enable allowLan without API key
+  const noKeyLan = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/config',
+    body: { network: { allowLan: true } },
+  });
+  assert.equal(noKeyLan.status, 400);
+
+  // 2. Set API key, then enable allowLan
+  const setKey = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/config',
+    body: { apiKey, network: { allowLan: true } },
+  });
+  assert.equal(setKey.status, 200);
+
+  // 3. Private LAN Host accepted, public Host still rejected
+  const lanHostOk = await invokeHandler(handler, {
+    url: '/health',
+    headers: { host: '192.168.1.42:11435' },
+  });
+  assert.equal(lanHostOk.status, 200);
+
+  const evilHost = await invokeHandler(handler, {
+    url: '/health',
+    headers: { host: 'evil.com:11435' },
+  });
+  assert.equal(evilHost.status, 403);
+
+  // 4. Unknown browser Origin is blocked (403) and recorded in pendingOrigins
+  const phoneOrigin = 'http://192.168.1.42:8789';
+  const blockedReq = await invokeHandler(handler, {
+    method: 'OPTIONS',
+    url: '/v1/models',
+    headers: { host: '192.168.1.42:11435', origin: phoneOrigin },
+  });
+  assert.equal(blockedReq.status, 403);
+
+  const netBefore = (
+    await invokeHandler(handler, { url: '/v1/admin/network', headers: auth })
+  ).json();
+  assert.equal(netBefore.allowLan, true);
+  assert.ok(netBefore.pendingOrigins.some((p) => p.origin === phoneOrigin));
+
+  // 5. Approve origin -> disappears from pending, added to allowedOrigins, CORS now works
+  const approved = (
+    await invokeHandler(handler, {
+      method: 'POST',
+      url: '/v1/admin/network/origins/approve',
+      headers: auth,
+      body: { origin: phoneOrigin },
+    })
+  ).json();
+  assert.ok(approved.allowedOrigins.includes(phoneOrigin));
+  assert.ok(!approved.pendingOrigins.some((p) => p.origin === phoneOrigin));
+
+  const allowedOpt = await invokeHandler(handler, {
+    method: 'OPTIONS',
+    url: '/v1/models',
+    headers: { host: '192.168.1.42:11435', origin: phoneOrigin },
+  });
+  assert.equal(allowedOpt.status, 204);
+  assert.equal(allowedOpt.headers['Access-Control-Allow-Origin'], phoneOrigin);
+
+  // 6. Remove origin -> blocked again
+  await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/admin/network/origins/remove',
+    headers: auth,
+    body: { origin: phoneOrigin },
+  });
+  const blockedAgain = await invokeHandler(handler, {
+    method: 'OPTIONS',
+    url: '/v1/models',
+    headers: { host: '192.168.1.42:11435', origin: phoneOrigin },
+  });
+  assert.equal(blockedAgain.status, 403);
+
+  // 7. Settings UI renders LAN & pending Approve button
+  const esc = (s) => String(s ?? '');
+  const ico = (name) => `<svg data-ico="${name}"></svg>`;
+  const html = renderSettingsTab({
+    state: {
+      lang: 'ru',
+      apiKeySet: true,
+      config: { network: { allowLan: true, allowedOrigins: [phoneOrigin] } },
+      network: {
+        allowLan: true,
+        lanUrls: ['http://192.168.1.42:11435/v1'],
+        allowedOrigins: [phoneOrigin],
+        pendingOrigins: [{ origin: 'http://192.168.1.42:5174', ip: '192.168.1.105', count: 1 }],
+      },
+    },
+    esc,
+    ico,
+  });
+  assert.ok(html.includes('data-action="toggle-allow-lan"'));
+  assert.ok(html.includes('data-action="approve-cors-origin"'));
+  assert.ok(html.includes('http://192.168.1.42:5174'));
+  assert.ok(html.includes('http://192.168.1.42:11435/v1'));
+});
+
+test('[GW-SEC-04] Section 7 hardening: safe-web lockdown, LAN key removal block, localhost-only admin/config, rate-limit lockout, live-models dedup', async () => {
+  // 1. safe-web is ignored for antigravity, mistral, cursor (always pure restrictions + safe prompt passing)
+  const parsed = parseMessages({ messages: [{ role: 'user', content: '--help' }] });
+  const agy = buildInvocation('antigravity', parsed, { toolMode: 'safe-web' });
+  assert.ok(agy.args.includes('--mode'));
+  assert.equal(agy.args[agy.args.indexOf('--mode') + 1], 'plan');
+  assert.equal(agy.args[agy.args.length - 1], '-p=--help');
+
+  const mistral = buildInvocation('mistral', parsed, { toolMode: 'safe-web' });
+  assert.ok(mistral.args.includes('--disabled-tools'));
+  assert.ok(mistral.args.includes('--approval-policy'));
+  assert.equal(mistral.stdinData, '--help');
+  assert.ok(!mistral.args.includes('--help'));
+
+  const cursor = buildInvocation('cursor', parsed, { toolMode: 'safe-web' });
+  assert.ok(cursor.args.includes('--mode'));
+  assert.equal(cursor.args[cursor.args.indexOf('--mode') + 1], 'ask');
+
+  // 2. LAN socket: cannot remove API key while LAN active; /v1/config & /v1/admin/* blocked from non-loopback IP even with valid key
+  const apiKey = 'gw-sec04-secret-key-0123456789abcdef';
+  const auth = { authorization: `Bearer ${apiKey}` };
+  let liveCalls = 0;
+  const handler = createGatewayHandler({
+    host: '0.0.0.0',
+    detectFn: () => ({
+      map: { opencode: true },
+      details: { opencode: { id: 'opencode', bin: 'opencode', installed: true, binPath: 'opencode' } },
+      checkedAt: '2026-12-27T00:00:00.000Z',
+    }),
+    liveOpenCodeModelsFn: async () => {
+      liveCalls += 1;
+      await new Promise((r) => setTimeout(r, 40));
+      return ['opencode/test-model'];
+    },
+    runCliFn: async () => ({ content: 'ok', model: 'default' }),
+    statsLogPath: null,
+    configPath: null,
+    apiKey: '',
+  });
+
+  await invokeHandler(handler, { method: 'POST', url: '/v1/config', body: { apiKey, network: { allowLan: true } } });
+
+  // Removing API key while bound on 0.0.0.0 / allowLan=true -> 400
+  const rmKey = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/config',
+    headers: auth,
+    body: { apiKey: '' },
+  });
+  assert.equal(rmKey.status, 400);
+
+  // Non-loopback client with valid API key can call /v1/models, but CANNOT access /v1/config or /v1/admin/*
+  const lanModels = await invokeHandler(handler, {
+    url: '/v1/models',
+    headers: { ...auth, host: '192.168.1.42:11435' },
+    remoteAddress: '192.168.1.105',
+  });
+  assert.equal(lanModels.status, 200);
+
+  const lanConfig = await invokeHandler(handler, {
+    url: '/v1/config',
+    headers: { ...auth, host: '192.168.1.42:11435' },
+    remoteAddress: '192.168.1.105',
+  });
+  assert.equal(lanConfig.status, 403);
+
+  const lanAdmin = await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/admin/pause',
+    headers: { ...auth, host: '192.168.1.42:11435' },
+    remoteAddress: '192.168.1.105',
+    body: { paused: true },
+  });
+  assert.equal(lanAdmin.status, 403);
+
+  // Disabling allowLan immediately blocks non-loopback clients even before restart
+  await invokeHandler(handler, {
+    method: 'POST',
+    url: '/v1/config',
+    headers: auth,
+    body: { network: { allowLan: false } },
+  });
+  const blockedImmediately = await invokeHandler(handler, {
+    url: '/v1/models',
+    headers: { ...auth, host: '192.168.1.42:11435' },
+    remoteAddress: '192.168.1.105',
+  });
+  assert.equal(blockedImmediately.status, 403);
+
+  // 3. Deduplication of concurrent /v1/models?live=1&refresh=1
+  await Promise.all([
+    invokeHandler(handler, { url: '/v1/models?live=1&refresh=1', headers: auth }),
+    invokeHandler(handler, { url: '/v1/models?live=1&refresh=1', headers: auth }),
+    invokeHandler(handler, { url: '/v1/models?live=1&refresh=1', headers: auth }),
+  ]);
+  assert.equal(liveCalls, 1);
+
+  // 4. Auth rate-limit locks out even valid key after 20 failures
+  for (let i = 0; i < 20; i++) {
+    const r = await invokeHandler(handler, { url: '/v1/models', headers: { authorization: 'Bearer wrong' } });
+    assert.equal(r.status, 401);
+  }
+  const lockedEvenValid = await invokeHandler(handler, { url: '/v1/models', headers: auth });
+  assert.equal(lockedEvenValid.status, 429);
 });

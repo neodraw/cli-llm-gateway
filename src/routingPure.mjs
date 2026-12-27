@@ -324,6 +324,34 @@ export function normalizeWarmPoolConfig(raw = {}) {
   return { enabled, ttlMs };
 }
 
+export function normalizeOriginUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s === '*') return '';
+  try {
+    const u = new URL(s);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    return u.origin.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+export function normalizeNetworkConfig(raw = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const allowLan = Boolean(src.allowLan);
+  const rawList = Array.isArray(src.allowedOrigins) ? src.allowedOrigins : [];
+  const seen = new Set();
+  const allowedOrigins = [];
+  for (const item of rawList) {
+    const norm = normalizeOriginUrl(item);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    allowedOrigins.push(norm);
+    if (allowedOrigins.length >= 50) break;
+  }
+  return { allowLan, allowedOrigins };
+}
+
 export function normalizeToolMode(value) {
   const s = String(value || '').trim().toLowerCase();
   return s === 'safe-web' ? 'safe-web' : 'pure';
@@ -378,8 +406,9 @@ export function normalizeGatewayConfig(raw = {}) {
     chain,
   };
   const warmPool = normalizeWarmPoolConfig(raw?.warmPool);
+  const network = normalizeNetworkConfig(raw?.network);
   const apiKey = String(raw?.apiKey || '').trim();
-  return { lang, providers, fallback, warmPool, apiKey };
+  return { lang, providers, fallback, warmPool, network, apiKey };
 }
 
 export function getEffectiveAvailableMap(detectedMap = {}, providerConfigs = {}) {

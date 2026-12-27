@@ -22,6 +22,9 @@ export function createGatewayApi({ state, render, showToast, saveUiState, saveSt
       state.online = true;
       state.paused = Boolean(json.paused);
       state.warmPool = json.warmPool || null;
+      if (state.settingsOpen && !state.authLocked) {
+        void refreshNetwork();
+      }
       if (changed) render();
     } catch {
       if (state.online) {
@@ -53,13 +56,15 @@ export function createGatewayApi({ state, render, showToast, saveUiState, saveSt
       state.apiKeyFromEnv = Boolean(cfgRes?.apiKeyFromEnv);
       state.apiKeySet = Boolean(cfgRes?.apiKeySet);
 
-      const [cliRes, presetsRes, statsRes, modelsRes, autoRes] = await Promise.all([
+      const [cliRes, presetsRes, statsRes, modelsRes, autoRes, netRes] = await Promise.all([
         apiFetch(`/v1/cli${qRefresh}`).then((r) => r.json()),
         apiFetch(`/v1/presets${qRefresh}`).then((r) => r.json()),
         apiFetch('/v1/stats').then((r) => r.json()),
         apiFetch('/v1/models').then((r) => r.json()),
         apiFetch('/v1/admin/autostart').then((r) => r.json()).catch(() => ({ supported: false, enabled: false })),
+        apiFetch('/v1/admin/network').then((r) => r.json()).catch(() => null),
       ]);
+      if (netRes?.ok) state.network = netRes;
 
       state.providers = Array.isArray(cliRes?.providers) ? cliRes.providers : [];
       state.presets = Array.isArray(presetsRes?.presets) ? presetsRes.presets : [];
@@ -319,6 +324,72 @@ export function createGatewayApi({ state, render, showToast, saveUiState, saveSt
     }
   }
 
+  async function refreshNetwork() {
+    try {
+      const res = await apiFetch('/v1/admin/network');
+      if (!res.ok) return;
+      const json = await res.json();
+      if (json?.ok) {
+        const prevSig = JSON.stringify(state.network || {});
+        const nextSig = JSON.stringify(json);
+        state.network = json;
+        if (prevSig !== nextSig) render();
+      }
+    } catch {
+      // ignore background poll errors
+    }
+  }
+
+  async function saveAllowLan(allowLan) {
+    try {
+      const res = await apiFetch('/v1/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ network: { allowLan: Boolean(allowLan) } }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error(json?.error?.message || 'save_failed');
+      if (json.config) state.config = json.config;
+      await refreshNetwork();
+      render();
+      if (state.network?.restartRequired) {
+        await triggerRestart();
+      } else {
+        showToast(t(state.lang, 'savedToast'));
+      }
+    } catch (err) {
+      showToast(err?.message || t(state.lang, 'errorSave'), true);
+      render();
+    }
+  }
+
+  async function mutateOrigin(endpoint, origin) {
+    const clean = String(origin || '').trim();
+    if (!clean) return false;
+    try {
+      const res = await apiFetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ origin: clean }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error(json?.error?.message || 'save_failed');
+      state.network = json;
+      if (state.config) {
+        state.config = {
+          ...state.config,
+          network: { ...(state.config.network || {}), allowedOrigins: json.allowedOrigins || [] },
+        };
+      }
+      render();
+      showToast(t(state.lang, 'savedToast'));
+      return true;
+    } catch (err) {
+      showToast(err?.message || t(state.lang, 'errorSave'), true);
+      return false;
+    }
+  }
+
   return {
     apiFetch,
     pollHealth,
@@ -334,5 +405,10 @@ export function createGatewayApi({ state, render, showToast, saveUiState, saveSt
     saveFallbackConfig,
     saveWarmPoolConfig,
     cooldownWarmPool,
+    refreshNetwork,
+    saveAllowLan,
+    approveOrigin: (origin) => mutateOrigin('/v1/admin/network/origins/approve', origin),
+    dismissOrigin: (origin) => mutateOrigin('/v1/admin/network/origins/dismiss', origin),
+    removeOrigin: (origin) => mutateOrigin('/v1/admin/network/origins/remove', origin),
   };
 }

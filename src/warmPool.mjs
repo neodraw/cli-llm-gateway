@@ -509,15 +509,15 @@ export function createWarmPool({
       '--output-format',
       'stream-json',
       '--sandbox',
-      '--disable-slash-commands',
+      '--mode',
+      'plan',
     ];
-    if (mode === 'pure') args.push('--mode', 'plan');
     if (params.model) args.push('--model', params.model);
     const stdinData = `${JSON.stringify({
       event: 'user',
       message: { content: params.parsed?.combinedPrompt || '' },
     })}\n`;
-    const key = `antigravity|${mode}|${params.model || ''}|${bin}`;
+    const key = `antigravity|plan|${params.model || ''}|${bin}`;
     return { key, bin, args, stdinData, extraEnv: null };
   }
 
@@ -649,9 +649,12 @@ export function createWarmPool({
 
     const { child, runDir } = existing;
     try {
+      const MAX_STANDBY_OUTPUT_BYTES = 10 * 1024 * 1024;
       const { stdout, stderr, code } = await new Promise((resolve, reject) => {
         let out = existing.earlyOut || '';
         let err = existing.earlyErr || '';
+        let outBytes = Buffer.byteLength(out, 'utf8');
+        let errBytes = Buffer.byteLength(err, 'utf8');
         let lineBuf = '';
         let settled = false;
 
@@ -678,6 +681,12 @@ export function createWarmPool({
         }, params.timeoutMs);
 
         child.stdout.on('data', (chunk) => {
+          outBytes += chunk.length;
+          if (outBytes > MAX_STANDBY_OUTPUT_BYTES) {
+            killChildProcess(child);
+            finishReject(new Error(`${provider} standby exceeded stdout limit`));
+            return;
+          }
           const str = chunk.toString('utf8');
           out += str;
           if (params.onDelta && CLI_PROVIDERS[provider]?.supportsStreaming) {
@@ -693,6 +702,12 @@ export function createWarmPool({
         });
 
         child.stderr.on('data', (chunk) => {
+          errBytes += chunk.length;
+          if (errBytes > MAX_STANDBY_OUTPUT_BYTES) {
+            killChildProcess(child);
+            finishReject(new Error(`${provider} standby exceeded stderr limit`));
+            return;
+          }
           err += chunk.toString('utf8');
         });
 

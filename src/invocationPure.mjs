@@ -258,26 +258,32 @@ export function buildInvocation(
     const imgHint =
       imagePaths.length > 0 ? `\n\nAttached image files:\n${imagePaths.map((p) => `- ${p}`).join('\n')}` : '';
     const args = [
-      '-p',
-      `${parsed.combinedPrompt}${imgHint}`,
       '--output-format',
       streaming ? 'stream-json' : 'json',
       '--sandbox',
-      '--disable-slash-commands',
+      '--mode',
+      'plan',
     ];
-    if (mode === 'pure') args.push('--mode', 'plan');
     if (model) args.push('--model', model);
+    args.push(`-p=${parsed.combinedPrompt}${imgHint}`);
     return { bin, args };
   }
 
   if (provider === 'mistral') {
-    const args = ['-p', parsed.combinedPrompt, '--output', streaming ? 'streaming' : 'json'];
-    if (mode === 'pure') {
-      args.push('--max-turns', '1', '--approval-policy', 'ask', '--disabled-tools', '*');
-    }
+    const args = [
+      '-p',
+      '--output',
+      streaming ? 'streaming' : 'json',
+      '--max-turns',
+      '1',
+      '--approval-policy',
+      'ask',
+      '--disabled-tools',
+      '*',
+    ];
     if (model) args.push('--model', model);
     if (mappedReasoning) args.push('--thinking', mappedReasoning);
-    return { bin, args };
+    return { bin, args, stdinData: parsed.combinedPrompt };
   }
 
   if (provider === 'kiro') {
@@ -301,9 +307,16 @@ export function buildInvocation(
   }
 
   if (provider === 'cursor') {
-    const args = ['-p', '--trust', '--sandbox', 'enabled', '--output-format', streaming ? 'stream-json' : 'json'];
+    const args = [
+      '-p',
+      '--trust',
+      '--sandbox',
+      'enabled',
+      '--output-format',
+      streaming ? 'stream-json' : 'json',
+    ];
     if (streaming) args.push('--stream-partial-output');
-    if (mode === 'pure') args.push('--mode', 'ask');
+    args.push('--mode', 'ask');
     if (model) args.push('--model', model);
     args.push('--', parsed.combinedPrompt);
     return { bin, args };

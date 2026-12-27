@@ -16,6 +16,7 @@ import {
   buildOpenAiModelsList,
   buildPresetsList,
   getEffectiveAvailableMap,
+  normalizeOriginUrl,
   parseProviderFromChatPath,
   parseProviderFromModelsPath,
 } from './gatewayPure.mjs';
@@ -109,6 +110,51 @@ export function isLoopbackHost(host) {
   return h === '127.0.0.1' || h === 'localhost' || h === '::1';
 }
 
+export function isPrivateLanHost(host) {
+  const h = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return false;
+  if (h.endsWith('.local')) return true;
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  const m172 = h.match(/^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
+  if (m172) {
+    const second = Number(m172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  return false;
+}
+
+export function getLocalLanIps() {
+  const preferred = [];
+  const fallback = [];
+  try {
+    const ifaces = os.networkInterfaces();
+    for (const [name, entries] of Object.entries(ifaces || {})) {
+      const lower = name.toLowerCase();
+      const isVirtual = /^(utun|tun|tap|lo|awdl|llw|bridge|docker|veth|virbr|vmnet)/.test(lower);
+      const isPrimaryIface = /^(en0|en1|wlan0|wlp|eth0|enp)/.test(lower);
+      for (const entry of entries || []) {
+        if (!entry || entry.family !== 'IPv4' || entry.internal || !entry.address) continue;
+        if (!isVirtual && isPrimaryIface && isPrivateLanHost(entry.address)) {
+          preferred.push(entry.address);
+        } else if (!isVirtual && isPrivateLanHost(entry.address)) {
+          fallback.push(entry.address);
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return [...new Set([...preferred, ...fallback])];
+}
+
+export function isLoopbackRemoteAddress(req) {
+  const raw = String(req?.socket?.remoteAddress || '').trim().toLowerCase();
+  if (!raw) return true; // In-memory mock requests in unit tests have no socket.
+  const addr = raw.replace(/^::ffff:/, '');
+  return addr === '127.0.0.1' || addr === '::1';
+}
+
 function redactConfigForApi(cfg) {
   if (!cfg || typeof cfg !== 'object') return cfg;
   return { ...cfg, apiKey: '' };
@@ -149,9 +195,21 @@ function sendJson(res, status, body, extraHeaders = null) {
   res.end(JSON.stringify(body));
 }
 
+function isAllowedHostHeader(rawHost, req, configuredHost, configuredPort, allowLan) {
+  if (!rawHost) return false;
+  const allowedHosts = getAllowedHosts(req, configuredHost, configuredPort);
+  if (allowedHosts.has(rawHost)) return true;
+  if (!allowLan) return false;
+  const effectivePort = Number(configuredPort) || req?.socket?.localPort || DEFAULT_PORT;
+  const portSuffix = `:${effectivePort}`;
+  if (!rawHost.endsWith(portSuffix)) return false;
+  const hostname = rawHost.slice(0, -portSuffix.length);
+  return isPrivateLanHost(hostname) || getLocalLanIps().includes(hostname);
+}
+
 function parseAllowedOrigins(raw) {
   const list = Array.isArray(raw) ? raw : String(raw || '').split(',');
-  return new Set(list.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean));
+  return new Set(list.map((s) => normalizeOriginUrl(s)).filter(Boolean));
 }
 
 function getAllowedHosts(req, configuredHost, configuredPort) {
@@ -266,9 +324,60 @@ export function createGatewayHandler({
   let detectionInFlight = null;
   let cachedLiveModels = null;
   let liveModelsExpiresAt = 0;
+  const liveModelsInFlight = new Map();
   let paused = false;
   let activeChatRequests = 0;
   const authFailures = [];
+  const pendingOrigins = new Map();
+  const MAX_PENDING_ORIGINS = 12;
+
+  function getEffectiveAllowedOriginSet() {
+    const set = new Set(allowedOriginSet);
+    const cfgOrigins = configStore.get().network?.allowedOrigins || [];
+    for (const o of cfgOrigins) {
+      const norm = normalizeOriginUrl(o);
+      if (norm) set.add(norm);
+    }
+    return set;
+  }
+
+  function recordPendingOrigin(rawOrigin, req) {
+    const norm = normalizeOriginUrl(rawOrigin);
+    if (!norm) return;
+    const ip = String(req?.socket?.remoteAddress || '').replace(/^::ffff:/, '') || 'local';
+    const prev = pendingOrigins.get(norm);
+    pendingOrigins.delete(norm);
+    pendingOrigins.set(norm, {
+      origin: norm,
+      ip,
+      lastSeenAt: new Date().toISOString(),
+      count: (prev?.count || 0) + 1,
+    });
+    while (pendingOrigins.size > MAX_PENDING_ORIGINS) {
+      const oldestKey = pendingOrigins.keys().next().value;
+      pendingOrigins.delete(oldestKey);
+    }
+  }
+
+  function buildNetworkSnapshot() {
+    const cfgNet = configStore.get().network || { allowLan: false, allowedOrigins: [] };
+    const effectivePort = Number(gatewayPort) || DEFAULT_PORT;
+    const lanIps = getLocalLanIps();
+    const isBoundLan = !isLoopbackHost(gatewayHost);
+    const lanUrls = lanIps.map((ip) => `http://${ip}:${effectivePort}/v1`);
+    return {
+      ok: true,
+      allowLan: Boolean(cfgNet.allowLan),
+      bindHost: gatewayHost,
+      port: effectivePort,
+      restartRequired: Boolean(cfgNet.allowLan) !== isBoundLan && !process.env.GATEWAY_HOST,
+      primaryLanUrl: lanUrls[0] || '',
+      lanUrls,
+      allowedOrigins: [...(cfgNet.allowedOrigins || [])],
+      envAllowedOrigins: [...allowedOriginSet],
+      pendingOrigins: [...pendingOrigins.values()].reverse(),
+    };
+  }
 
   if (modelsCachePath) {
     try {
@@ -320,82 +429,92 @@ export function createGatewayHandler({
         return cachedLiveModels;
       }
     }
-    const out = { ...(cachedLiveModels || {}) };
-    const tasks = [];
-    if ((!targetProvider || targetProvider === 'opencode') && det.map.opencode) {
-      tasks.push(
-        Promise.resolve(
-          liveOpenCodeModelsFn({ binPath: det.details.opencode?.binPath || 'opencode', extendedPath }),
-        ).then((v) => {
-          out.opencode = v;
-        }),
-      );
+    const flightKey = targetProvider || '*';
+    if (liveModelsInFlight.has(flightKey)) {
+      return liveModelsInFlight.get(flightKey);
     }
-    if ((!targetProvider || targetProvider === 'kilo') && det.map.kilo) {
-      tasks.push(
-        Promise.resolve(
-          liveKiloModelsFn({ binPath: det.details.kilo?.binPath || 'kilo', extendedPath }),
-        ).then((v) => {
-          out.kilo = v;
-        }),
-      );
-    }
-    if ((!targetProvider || targetProvider === 'cursor') && det.map.cursor) {
-      tasks.push(
-        Promise.resolve(
-          liveCursorModelsFn({ binPath: det.details.cursor?.binPath || 'agent', extendedPath }),
-        ).then((v) => {
-          out.cursor = v;
-        }),
-      );
-    }
-    if ((!targetProvider || targetProvider === 'kiro') && det.map.kiro) {
-      tasks.push(
-        Promise.resolve(
-          liveKiroModelsFn({ binPath: det.details.kiro?.binPath || 'kiro-cli', extendedPath }),
-        ).then((v) => {
-          out.kiro = v;
-        }),
-      );
-    }
-    if ((!targetProvider || targetProvider === 'codex') && det.map.codex) {
-      tasks.push(
-        Promise.resolve(liveCodexModelsFn()).then((v) => {
-          out.codex = v;
-        }),
-      );
-    }
-    if ((!targetProvider || targetProvider === 'antigravity') && det.map.antigravity) {
-      tasks.push(
-        Promise.resolve(
-          liveAntigravityModelsFn({ binPath: det.details.antigravity?.binPath || 'agy', extendedPath }),
-        ).then((v) => {
-          out.antigravity = v;
-        }),
-      );
-    }
-    if ((!targetProvider || targetProvider === 'mistral') && det.map.mistral) {
-      tasks.push(
-        Promise.resolve(liveMistralModelsFn()).then((v) => {
-          out.mistral = v;
-        }),
-      );
-    }
-    await Promise.all(tasks);
-    cachedLiveModels = out;
-    liveModelsExpiresAt = Date.now() + LIVE_MODELS_TTL_MS;
-    if (modelsCachePath) {
-      fs.mkdir(path.dirname(modelsCachePath), { recursive: true })
-        .then(() =>
-          fs.writeFile(
-            modelsCachePath,
-            `${JSON.stringify({ updatedAt: new Date().toISOString(), providers: out }, null, 2)}\n`,
-            'utf8',
-          ),
-        )
-        .catch(() => {});
-    }
-    return out;
+    const promise = (async () => {
+      const out = { ...(cachedLiveModels || {}) };
+      const tasks = [];
+      if ((!targetProvider || targetProvider === 'opencode') && det.map.opencode) {
+        tasks.push(
+          Promise.resolve(
+            liveOpenCodeModelsFn({ binPath: det.details.opencode?.binPath || 'opencode', extendedPath }),
+          ).then((v) => {
+            out.opencode = v;
+          }),
+        );
+      }
+      if ((!targetProvider || targetProvider === 'kilo') && det.map.kilo) {
+        tasks.push(
+          Promise.resolve(
+            liveKiloModelsFn({ binPath: det.details.kilo?.binPath || 'kilo', extendedPath }),
+          ).then((v) => {
+            out.kilo = v;
+          }),
+        );
+      }
+      if ((!targetProvider || targetProvider === 'cursor') && det.map.cursor) {
+        tasks.push(
+          Promise.resolve(
+            liveCursorModelsFn({ binPath: det.details.cursor?.binPath || 'agent', extendedPath }),
+          ).then((v) => {
+            out.cursor = v;
+          }),
+        );
+      }
+      if ((!targetProvider || targetProvider === 'kiro') && det.map.kiro) {
+        tasks.push(
+          Promise.resolve(
+            liveKiroModelsFn({ binPath: det.details.kiro?.binPath || 'kiro-cli', extendedPath }),
+          ).then((v) => {
+            out.kiro = v;
+          }),
+        );
+      }
+      if ((!targetProvider || targetProvider === 'codex') && det.map.codex) {
+        tasks.push(
+          Promise.resolve(liveCodexModelsFn()).then((v) => {
+            out.codex = v;
+          }),
+        );
+      }
+      if ((!targetProvider || targetProvider === 'antigravity') && det.map.antigravity) {
+        tasks.push(
+          Promise.resolve(
+            liveAntigravityModelsFn({ binPath: det.details.antigravity?.binPath || 'agy', extendedPath }),
+          ).then((v) => {
+            out.antigravity = v;
+          }),
+        );
+      }
+      if ((!targetProvider || targetProvider === 'mistral') && det.map.mistral) {
+        tasks.push(
+          Promise.resolve(liveMistralModelsFn()).then((v) => {
+            out.mistral = v;
+          }),
+        );
+      }
+      await Promise.all(tasks);
+      cachedLiveModels = out;
+      liveModelsExpiresAt = Date.now() + LIVE_MODELS_TTL_MS;
+      if (modelsCachePath) {
+        fs.mkdir(path.dirname(modelsCachePath), { recursive: true })
+          .then(() =>
+            fs.writeFile(
+              modelsCachePath,
+              `${JSON.stringify({ updatedAt: new Date().toISOString(), providers: out }, null, 2)}\n`,
+              'utf8',
+            ),
+          )
+          .catch(() => {});
+      }
+      return out;
+    })().finally(() => {
+      liveModelsInFlight.delete(flightKey);
+    });
+    liveModelsInFlight.set(flightKey, promise);
+    return promise;
   }
 
   return async function handleGatewayRequest(req, res) {
@@ -404,8 +523,13 @@ export function createGatewayHandler({
 
     try {
       const rawHost = String(req.headers?.host || '').trim().toLowerCase();
-      const allowedHosts = getAllowedHosts(req, gatewayHost, gatewayPort);
-      if (!rawHost || !allowedHosts.has(rawHost)) {
+      const cfgAllowLan = Boolean(configStore.get().network?.allowLan);
+      const explicitNonLoopbackEnv = Boolean(process.env.GATEWAY_HOST) && !isLoopbackHost(process.env.GATEWAY_HOST);
+      const lanAllowedNow = cfgAllowLan || explicitNonLoopbackEnv;
+      if (!lanAllowedNow && !isLoopbackRemoteAddress(req)) {
+        return sendJson(res, 403, { error: { message: 'LAN access is disabled' } });
+      }
+      if (!isAllowedHostHeader(rawHost, req, gatewayHost, gatewayPort, lanAllowedNow)) {
         return sendJson(res, 403, { error: { message: 'Forbidden host' } });
       }
 
@@ -413,8 +537,10 @@ export function createGatewayHandler({
       if (rawOrigin) {
         const lowerOrigin = rawOrigin.toLowerCase();
         const isSameOrigin = lowerOrigin === `http://${rawHost}`;
-        const isExplicitAllowed = allowedOriginSet.has(lowerOrigin);
+        const effectiveAllowedOrigins = getEffectiveAllowedOriginSet();
+        const isExplicitAllowed = effectiveAllowedOrigins.has(lowerOrigin);
         if (!isSameOrigin && !isExplicitAllowed) {
+          recordPendingOrigin(rawOrigin, req);
           return sendJson(res, 403, { error: { message: 'Forbidden origin' } });
         }
         if (isExplicitAllowed) {
@@ -505,13 +631,12 @@ export function createGatewayHandler({
     }
 
     // Optional Gateway API key protection for all /v1/*, /api/*, and JSON root endpoints.
-    if (activeApiKey && !isRequestAuthorized(req, activeApiKey)) {
+    if (activeApiKey) {
       const now = Date.now();
       while (authFailures.length > 0 && now - authFailures[0] > AUTH_FAIL_WINDOW_MS) {
         authFailures.shift();
       }
-      authFailures.push(now);
-      if (authFailures.length > AUTH_FAIL_MAX) {
+      if (authFailures.length >= AUTH_FAIL_MAX) {
         return replyJson(429, {
           error: {
             message: 'Too many failed authentication attempts. Try again later.',
@@ -520,11 +645,27 @@ export function createGatewayHandler({
           },
         });
       }
-      return replyJson(401, {
+      if (!isRequestAuthorized(req, activeApiKey)) {
+        authFailures.push(now);
+        return replyJson(401, {
+          error: {
+            message: 'Unauthorized: valid API key required (Authorization: Bearer <key> or x-api-key)',
+            type: 'authentication_error',
+            status: 401,
+          },
+        });
+      }
+    }
+
+    // Admin and config endpoints are strictly localhost-only (never exposed to LAN clients even with API key).
+    const isAdminOrConfigPath =
+      pathname.startsWith('/v1/admin/') || pathname === '/v1/config' || pathname === '/api/cli/config';
+    if (isAdminOrConfigPath && !isLoopbackRemoteAddress(req)) {
+      return replyJson(403, {
         error: {
-          message: 'Unauthorized: valid API key required (Authorization: Bearer <key> or x-api-key)',
-          type: 'authentication_error',
-          status: 401,
+          message: 'Admin and config endpoints are only accessible from localhost',
+          type: 'forbidden_error',
+          status: 403,
         },
       });
     }
@@ -588,6 +729,51 @@ export function createGatewayHandler({
       return;
     }
 
+    if (pathname === '/v1/admin/network' && req.method === 'GET') {
+      return replyJson(200, buildNetworkSnapshot());
+    }
+
+    if (pathname === '/v1/admin/network/origins/approve' && req.method === 'POST') {
+      try {
+        const body = await readJson(req);
+        const norm = normalizeOriginUrl(body.origin);
+        if (!norm) {
+          return replyJson(400, { error: { message: 'Invalid origin URL (expected http(s)://host[:port])' } });
+        }
+        const curNet = configStore.get().network || { allowLan: false, allowedOrigins: [] };
+        const nextOrigins = [...new Set([...(curNet.allowedOrigins || []), norm])];
+        await configStore.update({ network: { ...curNet, allowedOrigins: nextOrigins } });
+        pendingOrigins.delete(norm);
+        return replyJson(200, buildNetworkSnapshot());
+      } catch (err) {
+        return replyJson(err?.status || 400, { error: { message: err.message } });
+      }
+    }
+
+    if (pathname === '/v1/admin/network/origins/dismiss' && req.method === 'POST') {
+      try {
+        const body = await readJson(req);
+        const norm = normalizeOriginUrl(body.origin);
+        if (norm) pendingOrigins.delete(norm);
+        return replyJson(200, buildNetworkSnapshot());
+      } catch (err) {
+        return replyJson(err?.status || 400, { error: { message: err.message } });
+      }
+    }
+
+    if (pathname === '/v1/admin/network/origins/remove' && req.method === 'POST') {
+      try {
+        const body = await readJson(req);
+        const norm = normalizeOriginUrl(body.origin);
+        const curNet = configStore.get().network || { allowLan: false, allowedOrigins: [] };
+        const nextOrigins = (curNet.allowedOrigins || []).filter((o) => o !== norm);
+        await configStore.update({ network: { ...curNet, allowedOrigins: nextOrigins } });
+        return replyJson(200, buildNetworkSnapshot());
+      } catch (err) {
+        return replyJson(err?.status || 400, { error: { message: err.message } });
+      }
+    }
+
     if (pathname === '/v1/admin/autostart') {
       if (req.method === 'GET') {
         return sendJson(res, 200, { ok: true, ...autostartApi.getAutostartStatus() });
@@ -631,6 +817,28 @@ export function createGatewayHandler({
                 },
               });
             }
+          }
+          const nextEffectiveKey =
+            envApiKey ||
+            (patch?.apiKey !== undefined ? String(patch.apiKey || '').trim() : configStore.get().apiKey || '');
+          const isSocketOnLan = !isLoopbackHost(gatewayHost);
+          if (patch?.apiKey !== undefined && !nextEffectiveKey && (configStore.get().network?.allowLan || isSocketOnLan)) {
+            return replyJson(400, {
+              error: {
+                message: 'Cannot remove API key while LAN (Wi-Fi) access is active; disable LAN and restart first',
+                type: 'invalid_request_error',
+                status: 400,
+              },
+            });
+          }
+          if (patch?.network?.allowLan === true && !nextEffectiveKey) {
+            return replyJson(400, {
+              error: {
+                message: 'API key is required before enabling LAN (Wi-Fi) access',
+                type: 'invalid_request_error',
+                status: 400,
+              },
+            });
           }
           const next = await configStore.update(patch);
           if (patch?.warmPool && !next.warmPool?.enabled && !envWarmEnabled) {
@@ -711,6 +919,11 @@ export function createGatewayHandler({
       return sendJson(res, 503, { error: { message: 'Gateway is paused from dashboard', status: 503 } });
     }
 
+    const abortController = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) abortController.abort();
+    });
+
     let body;
     try {
       body = await readJson(req);
@@ -719,6 +932,7 @@ export function createGatewayHandler({
     }
 
     const det = await getDetection(false);
+    if (abortController.signal.aborted || res.writableEnded) return;
 
     if (activeChatRequests >= maxConcurrent) {
       return replyJson(429, {
@@ -746,6 +960,7 @@ export function createGatewayHandler({
         stats,
         sendJson: (r, status, payload) => sendJson(r, status, payload, corsHeaders),
         corsHeaders,
+        abortController,
       });
     } finally {
       activeChatRequests -= 1;
@@ -819,8 +1034,10 @@ if (isMain) {
 
   const startupCfg = createConfigStore(DEFAULT_CONFIG_PATH).get();
   const hasStartupKey = Boolean(String(process.env.GATEWAY_API_KEY || '').trim() || startupCfg.apiKey);
-  if (!isLoopbackHost(DEFAULT_HOST) && !hasStartupKey) {
-    console.error(`ERROR: Refusing to bind non-loopback address "${DEFAULT_HOST}" without an API key.`);
+  const effectiveStartupHost =
+    process.env.GATEWAY_HOST || (startupCfg.network?.allowLan && hasStartupKey ? '0.0.0.0' : '127.0.0.1');
+  if (!isLoopbackHost(effectiveStartupHost) && !hasStartupKey) {
+    console.error(`ERROR: Refusing to bind non-loopback address "${effectiveStartupHost}" without an API key.`);
     console.error('  Set GATEWAY_API_KEY (24+ chars) or configure an API key before exposing the gateway on the network.');
     process.exit(1);
   }
@@ -831,6 +1048,8 @@ if (isMain) {
   );
 
   const server = createGatewayServer({
+    host: effectiveStartupHost,
+    port: DEFAULT_PORT,
     onRestart: () => {
       const respawnAndExit = () => {
         if (!isSupervised) {
@@ -855,8 +1074,8 @@ if (isMain) {
 
   server.on('error', (err) => {
     if (err && err.code === 'EADDRINUSE') {
-      console.error(`ERROR: Port ${DEFAULT_PORT} is already in use on ${DEFAULT_HOST}.`);
-      console.error(`  If CLI LLM Gateway is already running, open http://${DEFAULT_HOST}:${DEFAULT_PORT}/ui`);
+      console.error(`ERROR: Port ${DEFAULT_PORT} is already in use on ${effectiveStartupHost}.`);
+      console.error(`  If CLI LLM Gateway is already running, open http://${effectiveStartupHost}:${DEFAULT_PORT}/ui`);
       console.error(`  Or start on another port: PORT=11436 cli-llm-gateway`);
       process.exit(1);
     }
@@ -876,10 +1095,10 @@ if (isMain) {
   process.once('SIGINT', handleExitSignal);
   process.once('SIGTERM', handleExitSignal);
 
-  server.listen(DEFAULT_PORT, DEFAULT_HOST, () => {
-    console.log(`CLI LLM Gateway listening on http://${DEFAULT_HOST}:${DEFAULT_PORT}`);
-    console.log(`  Dashboard:       http://${DEFAULT_HOST}:${DEFAULT_PORT}/ui`);
-    console.log(`  OpenAI Base URL: http://${DEFAULT_HOST}:${DEFAULT_PORT}/v1`);
+  server.listen(DEFAULT_PORT, effectiveStartupHost, () => {
+    console.log(`CLI LLM Gateway listening on http://${effectiveStartupHost}:${DEFAULT_PORT}`);
+    console.log(`  Dashboard:       http://127.0.0.1:${DEFAULT_PORT}/ui`);
+    console.log(`  OpenAI Base URL: http://${effectiveStartupHost}:${DEFAULT_PORT}/v1`);
     console.log(`  Detected CLIs:   ${found.length ? found.join(', ') : 'none found in PATH'}`);
   });
 }

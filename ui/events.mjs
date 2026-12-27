@@ -133,6 +133,9 @@ export function bindDashboardEvents({
         state.openInfoId = null;
         state.settingsOpen = !state.settingsOpen;
         state.apiKeyDraft = null;
+        if (state.settingsOpen && !state.authLocked) {
+          void api.refreshNetwork();
+        }
         render();
       });
     }
@@ -277,6 +280,26 @@ export function bindDashboardEvents({
       const val = String(root.querySelector('[data-field="authUnlockInput"]')?.value || '').trim();
       return api.unlockDashboardWithKey(val);
     }
+    if (action === 'approve-cors-origin' && btn.dataset.origin) {
+      return api.approveOrigin(btn.dataset.origin);
+    }
+    if (action === 'dismiss-cors-origin' && btn.dataset.origin) {
+      return api.dismissOrigin(btn.dataset.origin);
+    }
+    if (action === 'remove-cors-origin' && btn.dataset.origin) {
+      return api.removeOrigin(btn.dataset.origin);
+    }
+    if (action === 'add-cors-origin') {
+      const val = String(state.corsOriginDraft || '').trim();
+      if (!val) return;
+      api.approveOrigin(val).then((ok) => {
+        if (ok) {
+          state.corsOriginDraft = '';
+          render();
+        }
+      });
+      return;
+    }
   });
 
   root.addEventListener('change', (e) => {
@@ -318,6 +341,10 @@ export function bindDashboardEvents({
     }
     if (el.dataset.action === 'toggle-warm-pool') {
       api.saveWarmPoolConfig({ enabled: Boolean(el.checked) });
+      return;
+    }
+    if (el.dataset.action === 'toggle-allow-lan') {
+      api.saveAllowLan(Boolean(el.checked));
       return;
     }
     if (el.dataset.field === 'warmPoolTtl') {
@@ -380,6 +407,12 @@ export function bindDashboardEvents({
       render();
       return;
     }
+    if (el.dataset.field === 'corsOriginInput') {
+      state.corsOriginDraft = el.value;
+      const addBtn = root.querySelector('[data-action="add-cors-origin"]');
+      if (addBtn) addBtn.disabled = !el.value.trim();
+      return;
+    }
     if (el.dataset.field === 'systemPrompt' && el.dataset.id) {
       const pid = el.dataset.id;
       const wasDirty = isProviderDirty(state, pid);
@@ -402,6 +435,18 @@ export function bindDashboardEvents({
     if (e.target.dataset.field === 'testInput' && e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       sendTestMessage();
+    }
+    if (e.target.dataset.field === 'corsOriginInput' && e.key === 'Enter') {
+      e.preventDefault();
+      const val = String(state.corsOriginDraft || '').trim();
+      if (val) {
+        api.approveOrigin(val).then((ok) => {
+          if (ok) {
+            state.corsOriginDraft = '';
+            render();
+          }
+        });
+      }
     }
   });
 

@@ -34,6 +34,10 @@ export function createConfigStore(configPath) {
           patch?.warmPool && typeof patch.warmPool === 'object'
             ? { ...config.warmPool, ...patch.warmPool }
             : config.warmPool,
+        network:
+          patch?.network && typeof patch.network === 'object'
+            ? { ...config.network, ...patch.network }
+            : config.network,
         apiKey: patch?.apiKey !== undefined ? patch.apiKey : config.apiKey,
       };
       if (patch?.providers && typeof patch.providers === 'object') {

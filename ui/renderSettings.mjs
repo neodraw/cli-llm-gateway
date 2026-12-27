@@ -13,9 +13,22 @@ export function renderSettingsTab({ state, esc, ico }) {
   );
 
   const savedApiKey = state.apiKeyFromEnv ? (state.apiKey || '') : (state.apiKey || state.config?.apiKey || '');
+  const hasApiKey = Boolean(state.apiKeySet || state.apiKeyFromEnv || savedApiKey.trim());
   const draftApiKey = state.apiKeyDraft !== undefined && state.apiKeyDraft !== null ? state.apiKeyDraft : savedApiKey;
   const apiKeyDirty = !state.apiKeyFromEnv && draftApiKey.trim() !== savedApiKey.trim();
   const apiKeyCopied = Boolean(draftApiKey.trim()) && state.copiedId === draftApiKey.trim();
+
+  const net = state.network || {};
+  const allowLan = Boolean(net.allowLan ?? state.config?.network?.allowLan);
+  const lanUrls = Array.isArray(net.lanUrls) ? net.lanUrls : [];
+  const primaryLanUrl = net.primaryLanUrl || lanUrls[0] || '';
+  const allowedOrigins = Array.isArray(net.allowedOrigins)
+    ? net.allowedOrigins
+    : Array.isArray(state.config?.network?.allowedOrigins)
+      ? state.config.network.allowedOrigins
+      : [];
+  const pendingOrigins = Array.isArray(net.pendingOrigins) ? net.pendingOrigins : [];
+  const corsDraft = String(state.corsOriginDraft || '');
 
   const fallbackSlotsHtml = fb.enabled
     ? `
@@ -242,6 +255,147 @@ export function renderSettingsTab({ state, esc, ico }) {
                 >${esc(t(state.lang, 'saveBtn'))}</button>`
               : ''
           }
+        </div>
+      </div>
+
+      <div class="section-divider"></div>
+
+      <div class="settings-row settings-row-stack">
+        <div class="settings-row-head">
+          <span class="field-label-wrap">
+            <span class="heading-ico" aria-hidden="true">${ico('globe', 14)}</span>
+            <span class="field-label">${esc(t(state.lang, 'settingsLanLabel'))}</span>
+            ${renderInfoButton({
+              id: 'settings-lan',
+              label: t(state.lang, 'settingsLanLabel'),
+              text: t(state.lang, 'settingsLanHint'),
+              openInfoId: state.openInfoId,
+              esc,
+              ico,
+            })}
+          </span>
+          <label class="switch">
+            <input
+              type="checkbox"
+              data-action="toggle-allow-lan"
+              ${allowLan ? 'checked' : ''}
+              ${!hasApiKey && !allowLan ? 'disabled' : ''}
+            />
+            <span class="switch-track"></span>
+          </label>
+        </div>
+        ${!hasApiKey ? `<span class="field-hint">${esc(t(state.lang, 'settingsLanNeedsKey'))}</span>` : ''}
+        ${
+          allowLan && primaryLanUrl
+            ? `
+              <div class="network-origins-list">
+                <div class="network-origin-row">
+                  <span class="network-origin-url">${esc(primaryLanUrl)}</span>
+                  <button
+                    class="icon-btn ${state.copiedId === primaryLanUrl ? 'is-copied' : ''}"
+                    type="button"
+                    data-action="copy-endpoint"
+                    data-url="${esc(primaryLanUrl)}"
+                    title="${esc(t(state.lang, 'copyEndpointTitle'))}"
+                  >${ico(state.copiedId === primaryLanUrl ? 'check' : 'copy', 15)}</button>
+                </div>
+              </div>
+            `
+            : ''
+        }
+      </div>
+
+      <div class="settings-row settings-row-stack">
+        <span class="field-label-wrap">
+          <span class="heading-ico" aria-hidden="true">${ico('shield', 14)}</span>
+          <span class="field-label">${esc(t(state.lang, 'settingsCorsLabel'))}</span>
+          ${renderInfoButton({
+            id: 'settings-cors',
+            label: t(state.lang, 'settingsCorsLabel'),
+            text: t(state.lang, 'settingsCorsHint'),
+            openInfoId: state.openInfoId,
+            esc,
+            ico,
+          })}
+        </span>
+        ${
+          pendingOrigins.length > 0
+            ? `
+              <div class="network-pending-block">
+                <div class="network-subhead">${esc(t(state.lang, 'settingsCorsPending'))}</div>
+                <div class="network-origins-list">
+                  ${pendingOrigins
+                    .map(
+                      (item) => `
+                        <div class="network-origin-row is-pending">
+                          <div class="network-origin-info">
+                            <span class="network-origin-url">${esc(item.origin)}</span>
+                            <span class="network-origin-meta">${esc(item.ip || '')}${item.count > 1 ? ` · ×${item.count}` : ''}</span>
+                          </div>
+                          <div class="network-origin-actions">
+                            <button
+                              class="btn-primary btn-sm"
+                              type="button"
+                              data-action="approve-cors-origin"
+                              data-origin="${esc(item.origin)}"
+                            >${esc(t(state.lang, 'settingsCorsApprove'))}</button>
+                            <button
+                              class="icon-btn"
+                              type="button"
+                              data-action="dismiss-cors-origin"
+                              data-origin="${esc(item.origin)}"
+                              aria-label="${esc(t(state.lang, 'closeBtn'))}"
+                            >${ico('x', 14)}</button>
+                          </div>
+                        </div>
+                      `,
+                    )
+                    .join('')}
+                </div>
+              </div>
+            `
+            : ''
+        }
+        ${
+          allowedOrigins.length > 0
+            ? `
+              <div class="network-origins-list">
+                ${allowedOrigins
+                  .map(
+                    (origin) => `
+                      <div class="network-origin-row">
+                        <span class="network-origin-url">${esc(origin)}</span>
+                        <button
+                          class="icon-btn"
+                          type="button"
+                          data-action="remove-cors-origin"
+                          data-origin="${esc(origin)}"
+                          aria-label="${esc(t(state.lang, 'closeBtn'))}"
+                        >${ico('x', 14)}</button>
+                      </div>
+                    `,
+                  )
+                  .join('')}
+              </div>
+            `
+            : `<span class="field-hint">${esc(t(state.lang, 'settingsCorsEmpty'))}</span>`
+        }
+        <div class="api-key-control is-full">
+          <input
+            class="input network-origin-input"
+            type="text"
+            spellcheck="false"
+            autocomplete="off"
+            data-field="corsOriginInput"
+            value="${esc(corsDraft)}"
+            placeholder="${esc(t(state.lang, 'settingsCorsPlaceholder'))}"
+          />
+          <button
+            class="btn-ghost"
+            type="button"
+            data-action="add-cors-origin"
+            ${!corsDraft.trim() ? 'disabled' : ''}
+          >${esc(t(state.lang, 'settingsCorsAdd'))}</button>
         </div>
       </div>
 

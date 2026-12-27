@@ -215,6 +215,10 @@ async function findBinaryPathAsync(bin, extendedPath) {
 export async function detectInstalledClisAsync({ extendedPath = buildExtendedPath(), platform = process.platform } = {}) {
   const details = {};
   const map = {};
+  for (const id of PROVIDER_IDS) {
+    details[id] = null;
+    map[id] = false;
+  }
   await Promise.all(
     PROVIDER_IDS.map(async (id) => {
       const spec = CLI_PROVIDERS[id];

@@ -63,6 +63,9 @@ export async function installAutostart({ serverPath, port = 11435, apiKey = proc
     const apiKeyPlistEntry = cleanApiKey
       ? `\n    <key>GATEWAY_API_KEY</key>\n    <string>${xmlEsc(cleanApiKey)}</string>`
       : '';
+    const explicitHostEntry = process.env.GATEWAY_HOST
+      ? `\n    <key>GATEWAY_HOST</key>\n    <string>${xmlEsc(process.env.GATEWAY_HOST)}</string>`
+      : '';
     const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -78,10 +81,8 @@ export async function installAutostart({ serverPath, port = 11435, apiKey = proc
   <dict>
     <key>PATH</key>
     <string>${xmlEsc(pathEnv)}</string>
-    <key>GATEWAY_HOST</key>
-    <string>127.0.0.1</string>
     <key>PORT</key>
-    <string>${port}</string>${apiKeyPlistEntry}
+    <string>${port}</string>${explicitHostEntry}${apiKeyPlistEntry}
   </dict>
   <key>RunAtLoad</key>
   <true/>
@@ -95,6 +96,7 @@ export async function installAutostart({ serverPath, port = 11435, apiKey = proc
 </plist>
 `;
     await fs.writeFile(file, plist, { encoding: 'utf8', mode: 0o600 });
+    await fs.chmod(file, 0o600).catch(() => {});
     const uid = typeof process.getuid === 'function' ? process.getuid() : '';
     if (uid !== '') {
       spawnSync('launchctl', ['bootout', `gui/${uid}`, file], { stdio: 'ignore' });
@@ -123,6 +125,7 @@ RestartSec=1
 WantedBy=default.target
 `;
     await fs.writeFile(file, unit, { encoding: 'utf8', mode: 0o600 });
+    await fs.chmod(file, 0o600).catch(() => {});
     const reloadRes = spawnSync('systemctl', ['--user', 'daemon-reload'], { encoding: 'utf8' });
     const enableRes = spawnSync('systemctl', ['--user', 'enable', '--now', SYSTEMD_UNIT], { encoding: 'utf8' });
     if (reloadRes.status !== 0 || enableRes.status !== 0) {

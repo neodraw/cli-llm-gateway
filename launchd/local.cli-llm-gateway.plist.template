@@ -15,8 +15,6 @@
   <dict>
     <key>PATH</key>
     <string>__PATH_ENV__</string>
-    <key>HOST</key>
-    <string>127.0.0.1</string>
     <key>PORT</key>
     <string>__PORT__</string>
   </dict>
@@ -27,8 +25,8 @@
   <true/>
 
   <key>StandardOutPath</key>
-  <string>/tmp/cli-llm-gateway.out.log</string>
+  <string>__LOG_DIR__/out.log</string>
   <key>StandardErrorPath</key>
-  <string>/tmp/cli-llm-gateway.err.log</string>
+  <string>__LOG_DIR__/err.log</string>
 </dict>
 </plist>

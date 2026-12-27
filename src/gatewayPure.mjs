@@ -15,6 +15,8 @@ export {
   getCanonicalProviderPrefix,
   getEffectiveAvailableMap,
   normalizeGatewayConfig,
+  normalizeNetworkConfig,
+  normalizeOriginUrl,
   normalizeReasoningEffort,
   normalizeToolMode,
   normalizeWarmPoolConfig,

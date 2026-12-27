@@ -16,7 +16,9 @@ fi
 
 PLIST_DIR="$HOME/Library/LaunchAgents"
 PLIST_PATH="$PLIST_DIR/local.cli-llm-gateway.plist"
-mkdir -p "$PLIST_DIR"
+LOG_DIR="$HOME/Library/Logs/cli-llm-gateway"
+mkdir -p "$PLIST_DIR" "$LOG_DIR"
+chmod 700 "$LOG_DIR"
 
 # Build extended PATH so launchd can find installed CLI binaries
 EXTRA_PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.bun/bin:$HOME/.npm-global/bin:/usr/bin:/bin"
@@ -26,7 +28,9 @@ sed \
   -e "s|__SERVER_PATH__|$SERVER_PATH|g" \
   -e "s|__PATH_ENV__|$EXTRA_PATH|g" \
   -e "s|__PORT__|$PORT|g" \
+  -e "s|__LOG_DIR__|$LOG_DIR|g" \
   "$TEMPLATE" > "$PLIST_PATH"
+chmod 600 "$PLIST_PATH"
 
 UID_NUM="$(id -u)"
 
@@ -42,4 +46,4 @@ curl -fsS "http://127.0.0.1:$PORT/health" && echo ""
 echo "==> Done."
 echo "  Dashboard:       http://127.0.0.1:$PORT/ui"
 echo "  OpenAI Base URL: http://127.0.0.1:$PORT/v1"
-echo "  Logs:            /tmp/cli-llm-gateway.out.log /tmp/cli-llm-gateway.err.log"
+echo "  Logs:            $LOG_DIR/out.log $LOG_DIR/err.log"

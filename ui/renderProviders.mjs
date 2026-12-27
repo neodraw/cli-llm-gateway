@@ -294,6 +294,9 @@ export function renderProvidersTab({ state, esc, ico }) {
       <div class="section-divider"></div>
       <div class="section-title"><span class="heading-ico" aria-hidden="true">${ico('shield', 14)}</span><span>${esc(t(state.lang, 'providerSectionAccess'))}</span></div>
 
+      ${
+        ['opencode', 'kilo', 'claudecode', 'codex', 'kiro'].includes(selected.id)
+          ? `
       <div class="field-row">
         <span class="field-label-wrap">
           <span class="field-label">${esc(t(state.lang, 'toolMode'))}</span>
@@ -317,7 +320,9 @@ export function renderProvidersTab({ state, esc, ico }) {
             { value: 'safe-web', label: t(state.lang, 'toolModeWebOnly') },
           ],
         })}
-      </div>
+      </div>`
+          : ''
+      }
 
       <div class="field-row">
         <span class="field-label-wrap">

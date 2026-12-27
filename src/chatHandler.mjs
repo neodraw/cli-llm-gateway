@@ -51,6 +51,7 @@ export async function executeChatCompletion({
   stats,
   sendJson,
   corsHeaders = null,
+  abortController: externalAbortController = null,
 }) {
   if (body?.model !== undefined && body?.model !== null && typeof body.model !== 'string') {
     return sendJson(res, 400, {
@@ -96,10 +97,12 @@ export async function executeChatCompletion({
     });
   }
 
-  const abortController = new AbortController();
-  res.on('close', () => {
-    if (!res.writableEnded) abortController.abort();
-  });
+  const abortController = externalAbortController || new AbortController();
+  if (!externalAbortController) {
+    res.on('close', () => {
+      if (!res.writableEnded) abortController.abort();
+    });
+  }
 
   const isStream = Boolean(parsedRaw.stream);
   // Stream-bootstrap buffering: delay HTTP 200 text/event-stream until the first text delta

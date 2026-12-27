@@ -156,7 +156,8 @@ test('[GW-UNIT-16] toolMode (pure vs safe-web), allowUserConfigs, and Codex live
   const vibePure = buildInvocation('mistral', parsed, { toolMode: 'pure' });
   assert.ok(vibePure.args.includes('--max-turns'));
   const vibeWeb = buildInvocation('mistral', parsed, { toolMode: 'safe-web' });
-  assert.ok(!vibeWeb.args.includes('--max-turns'));
+  assert.ok(vibeWeb.args.includes('--max-turns'));
+  assert.ok(vibeWeb.args.includes('--disabled-tools'));
 
   // 3. OpenCode env isolation & permissions
   const ocPure = buildOpenCodeEnv({ toolMode: 'pure', allowUserConfigs: false, globalMcpNames: ['fs', 'git'] });
@@ -534,6 +535,8 @@ test('[GW-UNIT-24] Cursor CLI (agent): routing, invocation (-p --output-format s
     'enabled',
     '--output-format',
     'json',
+    '--mode',
+    'ask',
     '--model',
     'grok',
     '--',

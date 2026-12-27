@@ -1,10 +1,13 @@
 import { EventEmitter } from "node:events";
 
-export function invokeHandler(handler, { method = "GET", url = "/", body = null, headers = {} } = {}) {
+export function invokeHandler(handler, { method = "GET", url = "/", body = null, headers = {}, remoteAddress = "" } = {}) {
   return new Promise((resolve, reject) => {
     const req = new EventEmitter();
     req.method = method;
     req.url = url;
+    if (remoteAddress) {
+      req.socket = { remoteAddress };
+    }
     const normalizedHeaders = {};
     for (const [k, v] of Object.entries(headers || {})) {
       if (v !== undefined) normalizedHeaders[k.toLowerCase()] = v;
