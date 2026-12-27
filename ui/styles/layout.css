@@ -10,7 +10,7 @@
 .window {
   width: 100%;
   max-width: 840px;
-  height: min(680px, 92dvh);
+  height: min(760px, 92dvh);
   background: var(--gw-bg);
   border: 1px solid var(--gw-border);
   border-radius: var(--gw-radius-win);

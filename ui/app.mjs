@@ -121,7 +121,7 @@ function render() {
   const selStart = keepFocusFields.has(focusField) ? activeEl.selectionStart : null;
   const sameView = state.lastRenderedView === currentView;
   const prevBodyScroll = sameView ? root.querySelector('.win-body')?.scrollTop || 0 : 0;
-  const prevMainScroll = sameView ? root.querySelector('.split-main')?.scrollTop || 0 : 0;
+  const prevMainScroll = sameView ? root.querySelector('.prov-scroll, .split-main')?.scrollTop || 0 : 0;
   const prevModelsListScroll = sameView ? root.querySelector('.models-list')?.scrollTop || 0 : 0;
   const prevTestLogScroll = sameView ? root.querySelector('[data-role="test-log"]')?.scrollTop || 0 : 0;
   state.lastRenderedView = currentView;
@@ -205,7 +205,7 @@ function render() {
     if (bodyEl) bodyEl.scrollTop = prevBodyScroll;
   }
   if (sameView && prevMainScroll > 0) {
-    const mainEl = root.querySelector('.split-main');
+    const mainEl = root.querySelector('.prov-scroll, .split-main');
     if (mainEl) mainEl.scrollTop = prevMainScroll;
   }
   if (sameView && prevModelsListScroll > 0) {

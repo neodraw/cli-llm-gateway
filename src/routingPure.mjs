@@ -36,6 +36,9 @@ export const PROVIDER_PREFIX_ALIASES = Object.freeze({
   kilocode: 'kilo',
   'kilo-cli': 'kilo',
   kl: 'kilo',
+  cursor: 'cursor',
+  'cursor-agent': 'cursor',
+  cr: 'cursor',
 });
 
 export function getCanonicalProviderPrefix(providerId) {
@@ -124,6 +127,9 @@ function stripProviderPrefixForCli(provider, rawModel) {
       if (provider === 'opencode') {
         return rest.includes('/') ? rest : `opencode/${rest}`;
       }
+      if (provider === 'kilo') {
+        return explicit;
+      }
       return rest;
     }
   }
@@ -189,6 +195,11 @@ export function resolveRoute({ pathProvider = null, rawModel = '', availableProv
               ? normalizedRest
               : `opencode/${normalizedRest}`;
           return { provider: 'opencode', model, presetId: null, error: null };
+        }
+        if (maybeProv === 'kilo') {
+          const normalizedRest = normalizeExplicitModel(rest);
+          const model = !normalizedRest ? null : trimmed;
+          return { provider: 'kilo', model, presetId: null, error: null };
         }
         return {
           provider: maybeProv,
@@ -290,7 +301,7 @@ export function applyProviderSystemPrompt(parsed, providerSystemPrompt = '') {
   return { ...parsed, systemPrompt, combinedPrompt };
 }
 
-const SUPPORTED_LANGS = new Set(['en', 'ru', 'zh', 'ja', 'ko', 'es', 'de', 'fr', 'pt', 'uk']);
+const SUPPORTED_LANGS = new Set(['en', 'ru', 'zh', 'ja', 'ko', 'es', 'de', 'fr', 'pt']);
 
 export function normalizeToolMode(value) {
   const s = String(value || '').trim().toLowerCase();

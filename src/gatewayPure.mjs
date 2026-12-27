@@ -37,6 +37,7 @@ export {
   buildPresetsList,
   parseAntigravityModelsOutput,
   parseCodexModelsCache,
+  parseCursorModelsOutput,
   parseKiroModelsOutput,
   parseMistralModelsCache,
   parseOpenCodeModelsOutput,

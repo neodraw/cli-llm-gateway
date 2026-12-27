@@ -25,6 +25,7 @@ import {
   detectInstalledClis,
   fetchLiveAntigravityModels,
   fetchLiveCodexModels,
+  fetchLiveCursorModels,
   fetchLiveKiloModels,
   fetchLiveKiroModels,
   fetchLiveMistralModels,
@@ -177,6 +178,7 @@ export function createGatewayHandler({
   runCliFn = runCliProcess,
   liveOpenCodeModelsFn = fetchLiveOpenCodeModels,
   liveKiloModelsFn = fetchLiveKiloModels,
+  liveCursorModelsFn = fetchLiveCursorModels,
   liveKiroModelsFn = fetchLiveKiroModels,
   liveCodexModelsFn = fetchLiveCodexModels,
   liveAntigravityModelsFn = fetchLiveAntigravityModels,
@@ -239,6 +241,12 @@ export function createGatewayHandler({
     if ((!targetProvider || targetProvider === 'kilo') && det.map.kilo) {
       out.kilo = liveKiloModelsFn({
         binPath: det.details.kilo?.binPath || 'kilo',
+        extendedPath,
+      });
+    }
+    if ((!targetProvider || targetProvider === 'cursor') && det.map.cursor) {
+      out.cursor = liveCursorModelsFn({
+        binPath: det.details.cursor?.binPath || 'agent',
         extendedPath,
       });
     }

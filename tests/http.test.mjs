@@ -275,7 +275,7 @@ test('[GW-UNIT-10] /v1/config applies defaultModel, hard forceModel override, pr
   assert.match(uiRes.text, /CLI Gateway/);
 });
 
-test('[GW-UNIT-11] extracts extended telemetry (cache, reasoning, savedUsd), supports pause/autostart admin routes, and validates 10 i18n languages', async () => {
+test('[GW-UNIT-11] extracts extended telemetry (cache, reasoning, savedUsd), supports pause/autostart admin routes, and validates 9 i18n languages', async () => {
   const claudeOut = [
     JSON.stringify({
       type: 'result',
@@ -348,8 +348,8 @@ test('[GW-UNIT-11] extracts extended telemetry (cache, reasoning, savedUsd), sup
   const autoOn = (await invokeHandler(handler, { method: 'POST', url: '/v1/admin/autostart', body: { enabled: true } })).json();
   assert.equal(autoOn.enabled, true);
 
-  // All 10 i18n languages present with every English key covered
-  assert.equal(LANG_OPTIONS.length, 10);
+  // All 9 i18n languages present with every English key covered
+  assert.equal(LANG_OPTIONS.length, 9);
   const baseKeys = Object.keys(DICT.en);
   for (const { code } of LANG_OPTIONS) {
     assert.ok(DICT[code], `Missing i18n dictionary for ${code}`);

@@ -35,6 +35,12 @@ import {
   isDirectEntrypoint,
   resolveDefaultConfigDir,
 } from "../src/server.mjs";
+import {
+  CLI_PROVIDERS,
+  PROVIDER_IDS,
+  getDefaultInstallHint,
+  getProviderInstallCommands,
+} from "../src/presets.mjs";
 import { DICT, LANG_OPTIONS } from "../ui/i18n.mjs";
 import { renderProvidersTab, isProviderDirty } from "../ui/renderProviders.mjs";
 import { renderSettingsTab } from "../ui/renderSettings.mjs";
@@ -118,4 +124,90 @@ test('[GW-UNIT-21] UI redesign helpers: apikey-fan grouping, model picker data, 
   assert.ok(statsHtml.includes('is-zero-err'));
   assert.ok(statsHtml.includes('<table class="stats-table">'));
   assert.ok(statsHtml.includes('OpenCode'));
+});
+
+test('[GW-UNIT-22] OS-aware install commands, clean copyable syntax, and provider install tabs + copy buttons', () => {
+  const esc = (s) => String(s ?? '');
+  const ico = (name) => `<svg data-ico="${name}"></svg>`;
+
+  for (const id of PROVIDER_IDS) {
+    const spec = CLI_PROVIDERS[id];
+    assert.ok(!spec.loginHint.includes('#'), `${id} loginHint must not contain inline # comment`);
+    for (const platform of ['darwin', 'linux', 'win32']) {
+      const cmds = getProviderInstallCommands(id, platform);
+      assert.ok(cmds.length > 0, `${id} must have install commands for ${platform}`);
+      for (const item of cmds) {
+        assert.ok(item.id && item.label && item.cmd, `${id}/${platform} command entry must have id, label, cmd`);
+        assert.ok(!item.cmd.includes('#'), `${id}/${platform}/${item.id} cmd must not contain inline # comment`);
+      }
+      if (platform === 'win32') {
+        assert.ok(
+          cmds.every((c) => !c.cmd.startsWith('brew ') && !c.cmd.includes('| bash')),
+          `${id}/win32 must not suggest brew or bash pipe`,
+        );
+      }
+    }
+  }
+
+  // macOS prefers brew where officially supported
+  assert.equal(getProviderInstallCommands('kilo', 'darwin')[0].id, 'brew');
+  assert.equal(getDefaultInstallHint('kilo', 'darwin'), 'brew install Kilo-Org/tap/kilo');
+  assert.equal(getProviderInstallCommands('opencode', 'darwin')[0].id, 'brew');
+  assert.equal(getProviderInstallCommands('claudecode', 'darwin')[0].id, 'brew');
+  assert.equal(getProviderInstallCommands('codex', 'darwin')[0].id, 'brew');
+
+  // Missing provider with multiple methods renders tabs + copy buttons
+  const multiState = {
+    lang: 'ru',
+    selectedProvider: 'kilo',
+    installMethodByProvider: {},
+    copiedId: null,
+    providers: [
+      {
+        id: 'kilo',
+        label: 'Kilo Code',
+        installed: false,
+        bin: 'kilo',
+        installHint: 'brew install Kilo-Org/tap/kilo',
+        installCommands: getProviderInstallCommands('kilo', 'darwin'),
+        loginHint: 'kilo auth login',
+      },
+    ],
+    config: { providers: {} },
+  };
+  const defaultHtml = renderProvidersTab({ state: multiState, esc, ico });
+  assert.ok(defaultHtml.includes('data-action="select-install-method"'));
+  assert.ok(defaultHtml.includes('brew install Kilo-Org/tap/kilo'));
+  assert.ok(defaultHtml.includes('data-action="copy-command"'));
+  assert.ok(defaultHtml.includes('kilo auth login'));
+
+  // Switching tab updates displayed & copyable command
+  multiState.installMethodByProvider = { kilo: 'npm' };
+  multiState.copiedId = 'npm install -g @kilocode/cli';
+  const npmHtml = renderProvidersTab({ state: multiState, esc, ico });
+  assert.ok(npmHtml.includes('npm install -g @kilocode/cli'));
+  assert.ok(npmHtml.includes('prov-cmd-copy is-copied'));
+
+  // Single-method provider hides method tabs but keeps copy button
+  const singleState = {
+    lang: 'ru',
+    selectedProvider: 'kiro',
+    installMethodByProvider: {},
+    copiedId: null,
+    providers: [
+      {
+        id: 'kiro',
+        label: 'Kiro CLI',
+        installed: false,
+        bin: 'kiro-cli',
+        installHint: 'curl -fsSL https://cli.kiro.dev/install | bash',
+        installCommands: getProviderInstallCommands('kiro', 'darwin'),
+        loginHint: 'kiro-cli login',
+      },
+    ],
+    config: { providers: {} },
+  };
+  const singleHtml = renderProvidersTab({ state: singleState, esc, ico });
+  assert.ok(!singleHtml.includes('data-action="select-install-method"'));
+  assert.ok(singleHtml.includes('data-action="copy-command"'));
 });

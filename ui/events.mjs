@@ -236,6 +236,20 @@ export function bindDashboardEvents({
 
     if (action === 'copy-endpoint') return copyText(btn.dataset.url);
     if (action === 'copy-model') return copyText(btn.dataset.id);
+    if (action === 'copy-command') {
+      const cmd = btn.dataset.cmd;
+      if (cmd) copyText(cmd);
+      return;
+    }
+    if (action === 'select-install-method') {
+      const pid = btn.dataset.id;
+      const method = btn.dataset.method;
+      if (pid && method) {
+        state.installMethodByProvider = { ...(state.installMethodByProvider || {}), [pid]: method };
+        render();
+      }
+      return;
+    }
 
     if (action === 'generate-api-key') {
       state.apiKeyDraft = generateGatewayApiKey();

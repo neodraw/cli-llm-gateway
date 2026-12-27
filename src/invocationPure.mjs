@@ -250,6 +250,15 @@ export function buildInvocation(
     return { bin, args };
   }
 
+  if (provider === 'cursor') {
+    const args = ['-p', '--output-format', streaming ? 'stream-json' : 'json'];
+    if (streaming) args.push('--stream-partial-output');
+    if (mode === 'pure') args.push('--mode', 'ask');
+    if (model) args.push('--model', model);
+    args.push(parsed.combinedPrompt);
+    return { bin, args };
+  }
+
   // Default: opencode
   const args = ['run', '--format', 'json'];
   if (model) {

@@ -102,6 +102,7 @@ export function createInitialState() {
     expandedProvider: persisted.selectedProvider,
     mobileProviderDetail: false,
     showMissingProviders: false,
+    installMethodByProvider: {},
     providerDrafts: {},
     selectedModelSource: persisted.selectedModelSource,
     modelsRenderLimit: {},

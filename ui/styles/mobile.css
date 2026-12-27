@@ -64,7 +64,15 @@
 
   .win-body.is-providers-split .split-main {
     display: none;
+    padding: 0;
+  }
+
+  .prov-scroll {
     padding: var(--gw-sp-16);
+  }
+
+  .prov-footer {
+    padding: var(--gw-sp-12) var(--gw-sp-16);
   }
 
   .win-body.is-providers-split.is-mobile-detail .split-sidebar {
@@ -125,6 +133,15 @@
   .prov-footer .btn-primary {
     width: 100%;
     height: 40px;
+  }
+
+  .prov-cmd-row {
+    flex-wrap: wrap;
+  }
+
+  .prov-cmd-tabs {
+    flex-basis: 100%;
+    width: fit-content;
   }
 
   /* Models: hide sidebar, show dropdown source selector */

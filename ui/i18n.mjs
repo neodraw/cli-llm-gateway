@@ -1,7 +1,6 @@
-// Internationalization dictionary barrel for CLI Gateway Dashboard (10 languages).
+// Internationalization dictionary barrel for CLI Gateway Dashboard (9 languages).
 
 import en from "./i18n/en.mjs";
-import ru from "./i18n/ru.mjs";
 import zh from "./i18n/zh.mjs";
 import ja from "./i18n/ja.mjs";
 import ko from "./i18n/ko.mjs";
@@ -9,11 +8,10 @@ import es from "./i18n/es.mjs";
 import de from "./i18n/de.mjs";
 import fr from "./i18n/fr.mjs";
 import pt from "./i18n/pt.mjs";
-import uk from "./i18n/uk.mjs";
+import ru from "./i18n/ru.mjs";
 
 export const LANG_OPTIONS = Object.freeze([
   { code: "en", label: "EN" },
-  { code: "ru", label: "RU" },
   { code: "zh", label: "ZH" },
   { code: "ja", label: "JA" },
   { code: "ko", label: "KO" },
@@ -21,12 +19,11 @@ export const LANG_OPTIONS = Object.freeze([
   { code: "de", label: "DE" },
   { code: "fr", label: "FR" },
   { code: "pt", label: "PT" },
-  { code: "uk", label: "UK" },
+  { code: "ru", label: "RU" },
 ]);
 
 export const DICT = Object.freeze({
   en,
-  ru,
   zh,
   ja,
   ko,
@@ -34,7 +31,7 @@ export const DICT = Object.freeze({
   de,
   fr,
   pt,
-  uk,
+  ru,
 });
 
 export function detectBrowserLang() {

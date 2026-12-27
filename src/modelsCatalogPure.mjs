@@ -124,6 +124,34 @@ export function parseMistralModelsCache(rawText = '') {
   }
 }
 
+export function parseCursorModelsOutput(stdout = '') {
+  const seen = new Set();
+  const out = [];
+  for (const rawLine of String(stdout || '').split('\n')) {
+    const lastSegment = rawLine.split('\r').pop() || '';
+    const line = stripAnsi(lastSegment).trim();
+    if (!line) continue;
+    // Standard format: "sonnet-4.5 - Claude 4.5 Sonnet  (default)" or "composer-2 - Composer 2"
+    const dashMatch = line.match(/^([a-z0-9][a-z0-9._/-]*)\s+-\s+/i);
+    if (dashMatch) {
+      const id = dashMatch[1].trim();
+      if (id && id.toLowerCase() !== 'auto' && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+      continue;
+    }
+    // Fallback for plain slug-per-line output
+    if (/^[a-z0-9][a-z0-9._/-]*$/i.test(line) && line.includes('-') && line.toLowerCase() !== 'auto') {
+      if (!seen.has(line)) {
+        seen.add(line);
+        out.push(line);
+      }
+    }
+  }
+  return out;
+}
+
 export function buildOpenAiModelsList({
   availableProviders = {},
   filterProvider = null,

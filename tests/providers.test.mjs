@@ -16,6 +16,7 @@ import {
   normalizeGatewayConfig,
   parseAntigravityModelsOutput,
   parseCodexModelsCache,
+  parseCursorModelsOutput,
   parseKiroModelsOutput,
   parseMistralModelsCache,
   parseMessages,
@@ -404,16 +405,24 @@ test('[GW-UNIT-23] Kilo Code CLI: preset/prefix routing, invocation (--auto --fo
   // 1. Preset and canonical prefix routing
   const rPreset = resolveRoute({ rawModel: 'free:kilo', availableProviders: { kilo: true } });
   assert.equal(rPreset.provider, 'kilo');
-  assert.equal(rPreset.model, 'kilo-auto/free');
+  assert.equal(rPreset.model, 'kilo/kilo-auto/free');
 
   const rPrefix = resolveRoute({ rawModel: 'kilo/kilo-auto/free', availableProviders: { kilo: true } });
   assert.equal(rPrefix.provider, 'kilo');
-  assert.equal(rPrefix.model, 'kilo-auto/free');
+  assert.equal(rPrefix.model, 'kilo/kilo-auto/free');
+
+  const rPathPrefix = resolveRoute({
+    pathProvider: 'kilo',
+    rawModel: 'kilo/aion-labs/aion-2.0',
+    availableProviders: { kilo: true },
+  });
+  assert.equal(rPathPrefix.provider, 'kilo');
+  assert.equal(rPathPrefix.model, 'kilo/aion-labs/aion-2.0');
 
   // 2. CLI invocation flags
   const parsed = parseMessages({ messages: [{ role: 'user', content: 'Hello Kilo' }] });
   const inv = buildInvocation('kilo', parsed, {
-    model: 'kilo-auto/free',
+    model: 'kilo/kilo-auto/free',
     reasoningEffort: 'high',
     imagePaths: ['/tmp/test.png'],
   });
@@ -424,7 +433,7 @@ test('[GW-UNIT-23] Kilo Code CLI: preset/prefix routing, invocation (--auto --fo
     '--format',
     'json',
     '--model',
-    'kilo-auto/free',
+    'kilo/kilo-auto/free',
     '--variant',
     'high',
     '--file',
@@ -472,4 +481,114 @@ test('[GW-UNIT-23] Kilo Code CLI: preset/prefix routing, invocation (--auto --fo
   assert.ok(ids.includes('free:kilo'));
   assert.ok(ids.includes('kilo/kilo-auto/free'));
   assert.ok(ids.includes('kilo/nvidia/nemotron-3.5-super-vl'));
+});
+
+test('[GW-UNIT-24] Cursor CLI (agent): routing, invocation (-p --output-format stream-json --mode ask), NDJSON streaming, and live models', async () => {
+  // 1. Preset and prefix routing
+  const rPreset = resolveRoute({ rawModel: 'free:cursor', availableProviders: { cursor: true } });
+  assert.equal(rPreset.provider, 'cursor');
+  assert.equal(rPreset.model, null);
+
+  const rPrefix = resolveRoute({ rawModel: 'cursor/composer-2', availableProviders: { cursor: true } });
+  assert.equal(rPrefix.provider, 'cursor');
+  assert.equal(rPrefix.model, 'composer-2');
+
+  const rAlias = resolveRoute({ rawModel: 'cursor-agent/grok', availableProviders: { cursor: true } });
+  assert.equal(rAlias.provider, 'cursor');
+  assert.equal(rAlias.model, 'grok');
+
+  // 2. CLI invocation flags (streaming + pure ask mode vs sync json + safe-web)
+  const parsed = parseMessages({ messages: [{ role: 'user', content: 'Hello Cursor' }] });
+  const invStream = buildInvocation('cursor', parsed, {
+    model: 'composer-2',
+    streaming: true,
+    toolMode: 'pure',
+  });
+  assert.equal(invStream.bin, 'agent');
+  assert.deepEqual(invStream.args, [
+    '-p',
+    '--output-format',
+    'stream-json',
+    '--stream-partial-output',
+    '--mode',
+    'ask',
+    '--model',
+    'composer-2',
+    'Hello Cursor',
+  ]);
+
+  const invSync = buildInvocation('cursor', parsed, {
+    model: 'grok',
+    streaming: false,
+    toolMode: 'safe-web',
+  });
+  assert.deepEqual(invSync.args, [
+    '-p',
+    '--output-format',
+    'json',
+    '--model',
+    'grok',
+    'Hello Cursor',
+  ]);
+
+  // 3. NDJSON stream-json delta & full output parsing
+  const deltaLine = JSON.stringify({
+    type: 'assistant',
+    message: { role: 'assistant', content: [{ type: 'text', text: 'Hello ' }] },
+  });
+  assert.equal(extractStreamDelta('cursor', deltaLine), 'Hello ');
+
+  const ndjson = [
+    JSON.stringify({ type: 'system', model: 'composer-2' }),
+    deltaLine,
+    JSON.stringify({
+      type: 'assistant',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Cursor!' }] },
+    }),
+    JSON.stringify({
+      type: 'result',
+      result: 'Hello Cursor!',
+      usage: { input_tokens: 12, output_tokens: 4, cache_read_input_tokens: 3 },
+      total_cost_usd: 0.001,
+    }),
+  ].join('\n');
+  const out = parseOutput('cursor', ndjson);
+  assert.equal(out.content, 'Hello Cursor!');
+  assert.equal(out.model, 'composer-2');
+  assert.equal(out.usage.prompt_tokens, 15);
+  assert.equal(out.usage.completion_tokens, 4);
+  assert.equal(out.telemetry.cacheReadTokens, 3);
+  assert.equal(out.telemetry.costUsd, 0.001);
+
+  // 4. --list-models parser (ANSI, spinner, auto skipped)
+  const rawModels = [
+    '\rLoading models...\rAvailable models',
+    '',
+    'auto - Auto',
+    '\x1b[32mcomposer-2\x1b[0m - Composer 2  (default)',
+    'grok - Grok',
+    'sonnet-4.5 - Claude 4.5 Sonnet',
+  ].join('\n');
+  assert.deepEqual(parseCursorModelsOutput(rawModels), ['composer-2', 'grok', 'sonnet-4.5']);
+
+  // 5. Live models discovery via /v1/cursor/models?live=1
+  const handler = createGatewayHandler({
+    detectFn: () => ({
+      map: { cursor: true },
+      details: {
+        cursor: { id: 'cursor', bin: 'agent', installed: true, binPath: '/usr/local/bin/agent', supportsStreaming: true, supportsLiveModels: true },
+      },
+      checkedAt: '2026-12-27T00:00:00.000Z',
+    }),
+    liveCursorModelsFn: () => ['composer-2', 'grok'],
+    statsLogPath: null,
+    configPath: null,
+    apiKey: '',
+  });
+  const res = await invokeHandler(handler, { method: 'GET', url: '/v1/cursor/models?live=1' });
+  assert.equal(res.status, 200);
+  const ids = res.json().data.map((m) => m.id);
+  assert.ok(ids.includes('free:cursor'));
+  assert.ok(ids.includes('cursor/composer-2'));
+  assert.ok(ids.includes('cursor/grok'));
 });

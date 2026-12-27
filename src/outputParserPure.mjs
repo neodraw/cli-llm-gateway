@@ -26,13 +26,16 @@ export function extractStreamDelta(provider, line) {
     return null;
   }
 
-  if (provider === 'claudecode') {
-    if (o.type === 'assistant' && o.message && Array.isArray(o.message.content)) {
-      const text = o.message.content
-        .filter((b) => b?.type === 'text' && typeof b.text === 'string')
-        .map((b) => b.text)
-        .join('');
-      return text || null;
+  if (provider === 'claudecode' || provider === 'cursor') {
+    if (o.type === 'assistant' && o.message) {
+      if (typeof o.message.content === 'string' && o.message.content) return o.message.content;
+      if (Array.isArray(o.message.content)) {
+        const text = o.message.content
+          .filter((b) => b?.type === 'text' && typeof b.text === 'string')
+          .map((b) => b.text)
+          .join('');
+        return text || null;
+      }
     }
     return null;
   }
@@ -82,9 +85,9 @@ export function parseOutput(provider, stdout, { codexLastMsg = '' } = {}) {
     costUsd: 0,
   };
 
-  if (provider === 'claudecode') {
+  if (provider === 'claudecode' || provider === 'cursor') {
     let finalText = '';
-    let lastText = '';
+    const assistantChunks = [];
     for (const line of lines) {
       if (!line.startsWith('{')) continue;
       try {
@@ -92,33 +95,40 @@ export function parseOutput(provider, stdout, { codexLastMsg = '' } = {}) {
         if (o.type === 'system' && o.model) model = o.model;
         if (o.type === 'assistant' && o.message) {
           if (o.message.model) model = o.message.model;
-          const t = (o.message.content || [])
-            .filter((b) => b?.type === 'text' && typeof b.text === 'string')
-            .map((b) => b.text)
-            .join('\n')
-            .trim();
-          if (t) lastText = t;
+          const t =
+            typeof o.message.content === 'string'
+              ? o.message.content
+              : (o.message.content || [])
+                  .filter((b) => b?.type === 'text' && typeof b.text === 'string')
+                  .map((b) => b.text)
+                  .join(provider === 'cursor' ? '' : '\n');
+          if (t) assistantChunks.push(t);
         }
         if (o.type === 'result') {
+          if (o.model) model = o.model;
           if (typeof o.result === 'string' && o.result.trim()) finalText = o.result.trim();
           if (Number.isFinite(Number(o.total_cost_usd))) {
             telemetry.costUsd = Number(o.total_cost_usd);
           }
           if (o.usage) {
-            const cacheRead = Number(o.usage.cache_read_input_tokens || 0);
+            const cacheRead = Number(o.usage.cache_read_input_tokens || o.usage.cache_read_tokens || 0);
             const cacheWrite = Number(o.usage.cache_creation_input_tokens || 0);
             telemetry.cacheReadTokens = cacheRead;
             telemetry.cacheWriteTokens = cacheWrite;
-            usage.prompt_tokens = Number(o.usage.input_tokens || 0) + cacheRead + cacheWrite;
-            usage.completion_tokens = Number(o.usage.output_tokens || 0);
-            usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
+            usage.prompt_tokens = Number(o.usage.input_tokens || o.usage.prompt_tokens || 0) + cacheRead + cacheWrite;
+            usage.completion_tokens = Number(o.usage.output_tokens || o.usage.completion_tokens || 0);
+            usage.total_tokens = Number(o.usage.total_tokens || usage.prompt_tokens + usage.completion_tokens);
           }
         }
       } catch {
         // ignore non-JSON lines
       }
     }
-    return { content: finalText || lastText || raw.trim(), model, usage, telemetry };
+    const fallbackText =
+      provider === 'cursor'
+        ? assistantChunks.join('').trim()
+        : (assistantChunks[assistantChunks.length - 1] || '').trim();
+    return { content: finalText || fallbackText || raw.trim(), model, usage, telemetry };
   }
 
   if (provider === 'codex') {

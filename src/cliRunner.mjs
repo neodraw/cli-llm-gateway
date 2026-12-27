@@ -7,13 +7,14 @@ import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { CLI_PROVIDERS, PROVIDER_IDS } from './presets.mjs';
+import { CLI_PROVIDERS, PROVIDER_IDS, getProviderInstallCommands } from './presets.mjs';
 import {
   buildInvocation,
   buildOpenCodeEnv,
   extractStreamDelta,
   parseAntigravityModelsOutput,
   parseCodexModelsCache,
+  parseCursorModelsOutput,
   parseKiroModelsOutput,
   parseMistralModelsCache,
   parseOpenCodeModelsOutput,
@@ -121,15 +122,19 @@ function findBinaryPath(bin, extendedPath) {
   return isWin ? selectWindowsBinaryCandidate(lines) : lines[0].trim() || null;
 }
 
-export function detectInstalledClis({ extendedPath = buildExtendedPath() } = {}) {
+export function detectInstalledClis({ extendedPath = buildExtendedPath(), platform = process.platform } = {}) {
   const details = {};
   const map = {};
   for (const id of PROVIDER_IDS) {
     const spec = CLI_PROVIDERS[id];
     const override = process.env[spec.envBinOverride]?.trim() || '';
     const targetBin = override || spec.bin;
-    const binPath = findBinaryPath(targetBin, extendedPath);
+    let binPath = findBinaryPath(targetBin, extendedPath);
+    if (!binPath && !override && id === 'cursor') {
+      binPath = findBinaryPath('cursor-agent', extendedPath);
+    }
     const installed = Boolean(binPath);
+    const installCommands = getProviderInstallCommands(id, platform);
     map[id] = installed;
     details[id] = {
       id: spec.id,
@@ -140,7 +145,8 @@ export function detectInstalledClis({ extendedPath = buildExtendedPath() } = {})
       supportsStreaming: spec.supportsStreaming,
       supportsImages: spec.supportsImages,
       supportsLiveModels: Boolean(spec.supportsLiveModels),
-      installHint: spec.installHint,
+      installHint: installCommands[0]?.cmd || spec.installHint,
+      installCommands,
       loginHint: spec.loginHint,
       modelsHint: spec.modelsHint,
       tierNote: spec.tierNote,
@@ -171,6 +177,18 @@ export function fetchLiveKiloModels({ binPath, extendedPath }) {
   });
   if (res.status !== 0) return [];
   return parseOpenCodeModelsOutput(res.stdout || '');
+}
+
+export function fetchLiveCursorModels({ binPath, extendedPath }) {
+  const target = binPath || 'agent';
+  const res = spawnSync(target, ['--list-models'], {
+    encoding: 'utf8',
+    timeout: 10_000,
+    env: buildProcessEnv(extendedPath),
+    ...getSpawnOptionsForBin(target),
+  });
+  if (res.status !== 0) return [];
+  return parseCursorModelsOutput(res.stdout || '');
 }
 
 export function fetchLiveKiroModels({ binPath, extendedPath }) {

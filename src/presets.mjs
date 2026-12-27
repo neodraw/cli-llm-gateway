@@ -10,7 +10,22 @@ export const CLI_PROVIDERS = Object.freeze({
     supportsStreaming: true,
     supportsImages: true,
     supportsLiveModels: true,
-    installHint: 'brew install anomalyco/tap/opencode  # or curl -fsSL https://opencode.ai/install | bash',
+    installHint: 'brew install anomalyco/tap/opencode-v2',
+    installCommands: Object.freeze({
+      darwin: Object.freeze([
+        Object.freeze({ id: 'brew', label: 'brew', cmd: 'brew install anomalyco/tap/opencode-v2' }),
+        Object.freeze({ id: 'curl', label: 'curl', cmd: 'curl -fsSL https://opencode.ai/v2/install | bash' }),
+        Object.freeze({ id: 'npm', label: 'npm', cmd: 'npm install -g @opencode/cli' }),
+      ]),
+      linux: Object.freeze([
+        Object.freeze({ id: 'curl', label: 'curl', cmd: 'curl -fsSL https://opencode.ai/v2/install | bash' }),
+        Object.freeze({ id: 'npm', label: 'npm', cmd: 'npm install -g @opencode/cli' }),
+        Object.freeze({ id: 'brew', label: 'brew', cmd: 'brew install anomalyco/tap/opencode-v2' }),
+      ]),
+      win32: Object.freeze([
+        Object.freeze({ id: 'npm', label: 'npm', cmd: 'npm install -g @opencode/cli' }),
+      ]),
+    }),
     loginHint: 'opencode auth login',
     modelsHint: 'opencode models',
     tierNote: 'Rotating free models via OpenCode Console (no credit card required)',
@@ -22,8 +37,24 @@ export const CLI_PROVIDERS = Object.freeze({
     envBinOverride: 'CLI_GW_CLAUDE_BIN',
     supportsStreaming: true,
     supportsImages: true,
-    installHint: 'npm i -g @anthropic-ai/claude-code',
-    loginHint: 'claude  # sign in with Anthropic account',
+    installHint: 'curl -fsSL https://claude.ai/install.sh | bash',
+    installCommands: Object.freeze({
+      darwin: Object.freeze([
+        Object.freeze({ id: 'brew', label: 'brew', cmd: 'brew install --cask claude-code' }),
+        Object.freeze({ id: 'curl', label: 'curl', cmd: 'curl -fsSL https://claude.ai/install.sh | bash' }),
+        Object.freeze({ id: 'npm', label: 'npm', cmd: 'npm install -g @anthropic-ai/claude-code' }),
+      ]),
+      linux: Object.freeze([
+        Object.freeze({ id: 'curl', label: 'curl', cmd: 'curl -fsSL https://claude.ai/install.sh | bash' }),
+        Object.freeze({ id: 'npm', label: 'npm', cmd: 'npm install -g @anthropic-ai/claude-code' }),
+      ]),
+      win32: Object.freeze([
+        Object.freeze({ id: 'winget', label: 'winget', cmd: 'winget install Anthropic.ClaudeCode' }),
+        Object.freeze({ id: 'powershell', label: 'ps1', cmd: 'irm https://claude.ai/install.ps1 | iex' }),
+        Object.freeze({ id: 'npm', label: 'npm', cmd: 'npm install -g @anthropic-ai/claude-code' }),
+      ]),
+    }),
+    loginHint: 'claude',
     modelsHint: 'haiku, sonnet, opus, or full Anthropic model ID',
     tierNote: 'Auto-translates OpenAI <-> Anthropic stream-json with --tools "" and --system-prompt',
   }),
@@ -35,7 +66,26 @@ export const CLI_PROVIDERS = Object.freeze({
     supportsStreaming: false,
     supportsImages: true,
     supportsLiveModels: true,
-    installHint: 'npm i -g @openai/codex  # or brew install --cask codex',
+    installHint: 'npm install -g @openai/codex',
+    installCommands: Object.freeze({
+      darwin: Object.freeze([
+        Object.freeze({ id: 'brew', label: 'brew', cmd: 'brew install --cask codex' }),
+        Object.freeze({ id: 'npm', label: 'npm', cmd: 'npm install -g @openai/codex' }),
+        Object.freeze({ id: 'curl', label: 'curl', cmd: 'curl -fsSL https://chatgpt.com/codex/install.sh | sh' }),
+      ]),
+      linux: Object.freeze([
+        Object.freeze({ id: 'npm', label: 'npm', cmd: 'npm install -g @openai/codex' }),
+        Object.freeze({ id: 'curl', label: 'curl', cmd: 'curl -fsSL https://chatgpt.com/codex/install.sh | sh' }),
+      ]),
+      win32: Object.freeze([
+        Object.freeze({ id: 'npm', label: 'npm', cmd: 'npm install -g @openai/codex' }),
+        Object.freeze({
+          id: 'powershell',
+          label: 'ps1',
+          cmd: 'powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"',
+        }),
+      ]),
+    }),
     loginHint: 'codex login',
     modelsHint: 'gpt-6-luna, gpt-5.6-luna (live from ~/.codex/models_cache.json)',
     tierNote: 'ChatGPT Free / Plus / Pro subscription or API key, runs with --sandbox read-only',
@@ -48,8 +98,22 @@ export const CLI_PROVIDERS = Object.freeze({
     supportsStreaming: true,
     supportsImages: false,
     supportsLiveModels: true,
-    installHint: 'curl -LsSf https://mistral.ai/vibe/install.sh | bash  # or uv tool install mistral-vibe',
-    loginHint: 'vibe --setup  # free Mistral Studio account or MISTRAL_API_KEY',
+    installHint: 'curl -LsSf https://mistral.ai/vibe/install.sh | bash',
+    installCommands: Object.freeze({
+      darwin: Object.freeze([
+        Object.freeze({ id: 'curl', label: 'curl', cmd: 'curl -LsSf https://mistral.ai/vibe/install.sh | bash' }),
+        Object.freeze({ id: 'uv', label: 'uv', cmd: 'uv tool install --python 3.14 mistral-vibe' }),
+      ]),
+      linux: Object.freeze([
+        Object.freeze({ id: 'curl', label: 'curl', cmd: 'curl -LsSf https://mistral.ai/vibe/install.sh | bash' }),
+        Object.freeze({ id: 'uv', label: 'uv', cmd: 'uv tool install --python 3.14 mistral-vibe' }),
+      ]),
+      win32: Object.freeze([
+        Object.freeze({ id: 'uv', label: 'uv', cmd: 'uv tool install --python 3.14 mistral-vibe' }),
+        Object.freeze({ id: 'pip', label: 'pip', cmd: 'pip install mistral-vibe' }),
+      ]),
+    }),
+    loginHint: 'vibe --setup',
     modelsHint: 'mistral-5-0-nano, mistral-medium-latest (live from ~/.vibe/model_catalog_cache.json)',
     tierNote: 'Mistral Free / Experiment tier via Mistral Studio account or local models',
   }),
@@ -62,7 +126,18 @@ export const CLI_PROVIDERS = Object.freeze({
     supportsImages: true,
     supportsLiveModels: true,
     installHint: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
-    loginHint: 'agy  # sign in with Google / Workspace account',
+    installCommands: Object.freeze({
+      darwin: Object.freeze([
+        Object.freeze({ id: 'curl', label: 'curl', cmd: 'curl -fsSL https://antigravity.google/cli/install.sh | bash' }),
+      ]),
+      linux: Object.freeze([
+        Object.freeze({ id: 'curl', label: 'curl', cmd: 'curl -fsSL https://antigravity.google/cli/install.sh | bash' }),
+      ]),
+      win32: Object.freeze([
+        Object.freeze({ id: 'powershell', label: 'ps1', cmd: 'irm https://antigravity.google/cli/install.ps1 | iex' }),
+      ]),
+    }),
+    loginHint: 'agy',
     modelsHint: 'agy models (live discovery: gemini-4-neon-*, gemini-4-carbon-*, gemini-4-hydrogen-*, claude-*)',
     tierNote: 'Google Antigravity free individual / subscription rolling quota',
   }),
@@ -75,7 +150,18 @@ export const CLI_PROVIDERS = Object.freeze({
     supportsImages: false,
     supportsLiveModels: true,
     installHint: 'curl -fsSL https://cli.kiro.dev/install | bash',
-    loginHint: 'kiro-cli login  # 50 free credits/mo without credit card',
+    installCommands: Object.freeze({
+      darwin: Object.freeze([
+        Object.freeze({ id: 'curl', label: 'curl', cmd: 'curl -fsSL https://cli.kiro.dev/install | bash' }),
+      ]),
+      linux: Object.freeze([
+        Object.freeze({ id: 'curl', label: 'curl', cmd: 'curl -fsSL https://cli.kiro.dev/install | bash' }),
+      ]),
+      win32: Object.freeze([
+        Object.freeze({ id: 'powershell', label: 'ps1', cmd: "irm 'https://cli.kiro.dev/install.ps1' | iex" }),
+      ]),
+    }),
+    loginHint: 'kiro-cli login',
     modelsHint: 'qwen3-coder-next (0.05x), minimax-m2.1 (0.15x), deepseek-3.2 (0.25x), minimax-m2.5 (0.25x), claude-haiku-4.5 (0.40x), glm-5 (0.50x), claude-sonnet-4.5 (1.30x)',
     tierNote: '50 free credits/mo; lowest multipliers: qwen3-coder-next (0.05x), minimax-m2.1 (0.15x)',
   }),
@@ -87,12 +173,71 @@ export const CLI_PROVIDERS = Object.freeze({
     supportsStreaming: true,
     supportsImages: true,
     supportsLiveModels: true,
-    installHint: 'npm i -g @kilocode/cli  # or brew install kilocode/tap/kilo',
+    installHint: 'brew install Kilo-Org/tap/kilo',
+    installCommands: Object.freeze({
+      darwin: Object.freeze([
+        Object.freeze({ id: 'brew', label: 'brew', cmd: 'brew install Kilo-Org/tap/kilo' }),
+        Object.freeze({ id: 'npm', label: 'npm', cmd: 'npm install -g @kilocode/cli' }),
+        Object.freeze({ id: 'curl', label: 'curl', cmd: 'curl -fsSL https://kilo.ai/cli/install | bash' }),
+      ]),
+      linux: Object.freeze([
+        Object.freeze({ id: 'curl', label: 'curl', cmd: 'curl -fsSL https://kilo.ai/cli/install | bash' }),
+        Object.freeze({ id: 'npm', label: 'npm', cmd: 'npm install -g @kilocode/cli' }),
+        Object.freeze({ id: 'brew', label: 'brew', cmd: 'brew install Kilo-Org/tap/kilo' }),
+      ]),
+      win32: Object.freeze([
+        Object.freeze({ id: 'npm', label: 'npm', cmd: 'npm install -g @kilocode/cli' }),
+      ]),
+    }),
     loginHint: 'kilo auth login',
     modelsHint: 'kilo-auto/free (live discovery via kilo models)',
     tierNote: 'Built-in Auto Free router (kilo-auto/free: Nemotron 3.5 Super VL, Nemotron 3 Ultra, rotating free models)',
   }),
+  cursor: Object.freeze({
+    id: 'cursor',
+    label: 'Cursor',
+    bin: 'agent',
+    envBinOverride: 'CLI_GW_CURSOR_BIN',
+    supportsStreaming: true,
+    supportsImages: false,
+    supportsLiveModels: true,
+    installHint: 'curl https://cursor.com/install -fsS | bash',
+    installCommands: Object.freeze({
+      darwin: Object.freeze([
+        Object.freeze({ id: 'curl', label: 'curl', cmd: 'curl https://cursor.com/install -fsS | bash' }),
+      ]),
+      linux: Object.freeze([
+        Object.freeze({ id: 'curl', label: 'curl', cmd: 'curl https://cursor.com/install -fsS | bash' }),
+      ]),
+      win32: Object.freeze([
+        Object.freeze({ id: 'powershell', label: 'ps1', cmd: "irm 'https://cursor.com/install?win32=true' | iex" }),
+      ]),
+    }),
+    loginHint: 'agent login',
+    modelsHint: 'auto, composer-2, grok, sonnet-4.5 (live discovery via agent --list-models)',
+    tierNote: 'Cursor Free tier (limited quota) or Pro / Ultra subscription via agent login',
+  }),
 });
+
+export function normalizePlatform(platform = process.platform) {
+  if (platform === 'darwin') return 'darwin';
+  if (platform === 'win32') return 'win32';
+  return 'linux';
+}
+
+export function getProviderInstallCommands(providerId, platform = process.platform) {
+  const spec = CLI_PROVIDERS[providerId];
+  if (!spec) return [];
+  const osKey = normalizePlatform(platform);
+  const list = spec.installCommands?.[osKey];
+  if (Array.isArray(list) && list.length > 0) return list;
+  return spec.installHint ? [{ id: 'default', label: 'cli', cmd: spec.installHint }] : [];
+}
+
+export function getDefaultInstallHint(providerId, platform = process.platform) {
+  const cmds = getProviderInstallCommands(providerId, platform);
+  return cmds[0]?.cmd || CLI_PROVIDERS[providerId]?.installHint || '';
+}
 
 export const PROVIDER_IDS = Object.freeze(Object.keys(CLI_PROVIDERS));
 
@@ -103,6 +248,7 @@ export const AUTO_PROVIDER_PRIORITY = Object.freeze([
   'kiro',
   'mistral',
   'kilo',
+  'cursor',
   'claudecode',
   'codex',
 ]);
@@ -119,11 +265,19 @@ export const MODEL_PRESETS = Object.freeze([
   }),
   Object.freeze({
     id: 'free:kilo',
-    aliases: Object.freeze(['kilo-free', 'kilo:free', 'kilo-auto/free']),
+    aliases: Object.freeze(['kilo-free', 'kilo:free', 'kilo-auto/free', 'kilo/kilo-auto/free']),
     provider: 'kilo',
-    model: 'kilo-auto/free',
+    model: 'kilo/kilo-auto/free',
     tier: 'free',
-    description: 'Kilo Code — Auto Free router (kilo-auto/free)',
+    description: 'Kilo Code — Auto Free router (kilo/kilo-auto/free)',
+  }),
+  Object.freeze({
+    id: 'free:cursor',
+    aliases: Object.freeze(['cursor-free', 'cursor:free', 'cursor-auto']),
+    provider: 'cursor',
+    model: null,
+    tier: 'free',
+    description: 'Cursor CLI default model (Free tier / Auto)',
   }),
   Object.freeze({
     id: 'free:opencode-muse-ember',

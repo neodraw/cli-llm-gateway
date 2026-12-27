@@ -22,6 +22,9 @@ const KNOWN_PROVIDER_PREFIXES = new Set([
   'kilocode',
   'kilo-cli',
   'kl',
+  'cursor',
+  'cursor-agent',
+  'cr',
 ]);
 
 function hasExplicitProviderOrPreset(modelId) {
@@ -170,7 +173,7 @@ export function renderTestTab({ state, esc, ico }) {
             data-value="${esc(activeModel)}"
             title="${esc(activeModel)}"
           >
-            <span class="composer-model-prefix">model:</span>
+            <span class="composer-model-prefix">${esc(t(state.lang, 'testModelPrefix'))}</span>
             <span class="composer-model-label">${esc(activeModel)}</span>
             ${ico('down', 14)}
           </button>

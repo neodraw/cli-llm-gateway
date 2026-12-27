@@ -1,6 +1,6 @@
 // Execution handler for OpenAI-compatible /v1/chat/completions (streaming & sync with failover).
 
-import { CLI_PROVIDERS } from './presets.mjs';
+import { CLI_PROVIDERS, getDefaultInstallHint } from './presets.mjs';
 import {
   applyProviderConfigToRoute,
   applyProviderSystemPrompt,
@@ -78,7 +78,7 @@ export async function executeChatCompletion({
         message: isDisabled
           ? `CLI "${route.provider}" is disabled in dashboard settings.`
           : `CLI "${route.provider}" (${spec?.bin || route.provider}) is not installed or not in PATH.`,
-        installHint: isDisabled ? '' : spec?.installHint || '',
+        installHint: isDisabled ? '' : getDefaultInstallHint(route.provider),
       },
     });
   }

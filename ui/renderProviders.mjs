@@ -99,32 +99,93 @@ export function renderProvidersTab({ state, esc, ico }) {
         .join('')
     : '';
 
-  let detailHtml = `<div class="empty-note">${esc(t(state.lang, 'noConnectedClis'))}</div>`;
+  let detailHtml = `<div class="prov-scroll"><div class="empty-note">${esc(t(state.lang, 'noConnectedClis'))}</div></div>`;
 
   if (selected && !selected.installed) {
+    const installMethods =
+      Array.isArray(selected.installCommands) && selected.installCommands.length > 0
+        ? selected.installCommands
+        : selected.installHint
+          ? [{ id: 'default', label: 'cli', cmd: selected.installHint }]
+          : [];
+    const savedMethodId = state.installMethodByProvider?.[selected.id];
+    const activeMethod = installMethods.find((m) => m.id === savedMethodId) || installMethods[0] || null;
+    const installCmd = activeMethod?.cmd || selected.installHint || '';
+    const installCopied = Boolean(installCmd) && state.copiedId === installCmd;
+    const loginCmd = selected.loginHint || '';
+    const loginCopied = Boolean(loginCmd) && state.copiedId === loginCmd;
+    const copyLabel = t(state.lang, 'settingsApiKeyCopy');
+
+    const installTabsHtml =
+      installMethods.length > 1
+        ? `
+          <div class="seg prov-cmd-tabs" role="tablist" aria-label="${esc(t(state.lang, 'installCmdLabel'))}">
+            ${installMethods
+              .map((m) => {
+                const isActive = m.id === activeMethod?.id;
+                return `
+                  <button
+                    class="seg-btn ${isActive ? 'is-active' : ''}"
+                    type="button"
+                    role="tab"
+                    aria-selected="${isActive ? 'true' : 'false'}"
+                    data-action="select-install-method"
+                    data-id="${esc(selected.id)}"
+                    data-method="${esc(m.id)}"
+                  >${esc(m.label)}</button>
+                `;
+              })
+              .join('')}
+          </div>
+        `
+        : '';
+
     detailHtml = `
-      <div class="prov-mobile-back">
-        <button class="icon-btn" type="button" data-action="provider-back" aria-label="${esc(t(state.lang, 'backBtn'))}">
-          ${ico('left', 16)}
-        </button>
-        <h2 class="prov-heading" style="margin-bottom:0">${esc(selected.label)}</h2>
-      </div>
-      <h2 class="prov-heading is-desktop-only">${esc(selected.label)}</h2>
-      <div class="prov-missing-box">
-        <div class="prov-cmd-block">
-          <div class="section-title" style="margin-bottom:0">${esc(t(state.lang, 'installCmdLabel'))} (${esc(selected.bin)})</div>
-          <code class="prov-cmd-code">${esc(selected.installHint)}</code>
+      <div class="prov-scroll">
+        <div class="prov-mobile-back">
+          <button class="icon-btn" type="button" data-action="provider-back" aria-label="${esc(t(state.lang, 'backBtn'))}">
+            ${ico('left', 16)}
+          </button>
+          <h2 class="prov-heading" style="margin-bottom:0">${esc(selected.label)}</h2>
         </div>
-        ${
-          selected.loginHint
-            ? `
-              <div class="prov-cmd-block">
-                <div class="section-title" style="margin-bottom:0">${esc(t(state.lang, 'loginCmdLabel'))}</div>
-                <code class="prov-cmd-code">${esc(selected.loginHint)}</code>
-              </div>
-            `
-            : ''
-        }
+        <h2 class="prov-heading is-desktop-only">${esc(selected.label)}</h2>
+        <div class="prov-missing-box">
+          <div class="prov-cmd-block">
+            <div class="section-title" style="margin-bottom:0">${esc(t(state.lang, 'installCmdLabel'))} (${esc(selected.bin)})</div>
+            <div class="prov-cmd-row">
+              ${installTabsHtml}
+              <code class="prov-cmd-code">${esc(installCmd)}</code>
+              <button
+                class="icon-btn prov-cmd-copy ${installCopied ? 'is-copied' : ''}"
+                type="button"
+                data-action="copy-command"
+                data-cmd="${esc(installCmd)}"
+                title="${esc(copyLabel)}"
+                aria-label="${esc(copyLabel)}"
+              >${ico(installCopied ? 'check' : 'copy', 16)}</button>
+            </div>
+          </div>
+          ${
+            loginCmd
+              ? `
+                <div class="prov-cmd-block">
+                  <div class="section-title" style="margin-bottom:0">${esc(t(state.lang, 'loginCmdLabel'))}</div>
+                  <div class="prov-cmd-row">
+                    <code class="prov-cmd-code">${esc(loginCmd)}</code>
+                    <button
+                      class="icon-btn prov-cmd-copy ${loginCopied ? 'is-copied' : ''}"
+                      type="button"
+                      data-action="copy-command"
+                      data-cmd="${esc(loginCmd)}"
+                      title="${esc(copyLabel)}"
+                      aria-label="${esc(copyLabel)}"
+                    >${ico(loginCopied ? 'check' : 'copy', 16)}</button>
+                  </div>
+                </div>
+              `
+              : ''
+          }
+        </div>
       </div>
     `;
   } else if (selected && selected.installed) {
@@ -139,14 +200,12 @@ export function renderProvidersTab({ state, esc, ico }) {
     const refreshModelsBtnHtml = selected.supportsLiveModels
       ? `
         <button
-          class="icon-btn ${state.fetchingModelsProvider === selected.id ? 'is-spinning' : ''}"
+          class="section-action-btn ${state.fetchingModelsProvider === selected.id ? 'is-spinning' : ''}"
           type="button"
           data-action="fetch-provider-models"
           data-id="${esc(selected.id)}"
-          title="${esc(t(state.lang, 'fetchModelsBtn'))}"
-          aria-label="${esc(t(state.lang, 'fetchModelsBtn'))}"
           ${state.fetchingModelsProvider ? 'disabled' : ''}
-        >${ico('refresh', 16)}</button>
+        >${ico('refresh', 13)}<span>${esc(t(state.lang, 'fetchModelsBtn'))}</span></button>
       `
       : '';
 
@@ -166,7 +225,10 @@ export function renderProvidersTab({ state, esc, ico }) {
 
     const settingsBodyHtml = enabled
       ? `
-      <div class="section-title"><span class="heading-ico" aria-hidden="true">${ico('cpu', 14)}</span><span>${esc(t(state.lang, 'providerSectionModel'))}</span></div>
+      <div class="section-head">
+        <div class="section-title"><span class="heading-ico" aria-hidden="true">${ico('cpu', 14)}</span><span>${esc(t(state.lang, 'providerSectionModel'))}</span></div>
+        ${refreshModelsBtnHtml}
+      </div>
 
       <div class="field-row">
         <span class="field-label">${esc(t(state.lang, 'defaultModelShort'))}</span>
@@ -303,43 +365,48 @@ export function renderProvidersTab({ state, esc, ico }) {
       <div class="section-title"><span class="heading-ico" aria-hidden="true">${ico('file-text', 14)}</span><span>${esc(t(state.lang, 'systemPrompt'))}</span></div>
 
       <textarea
-        class="textarea"
+        class="textarea prov-textarea"
         id="sys-${esc(selected.id)}"
-        rows="3"
+        rows="2"
         data-field="systemPrompt"
         data-id="${esc(selected.id)}"
         placeholder="${esc(t(state.lang, 'systemPromptPlaceholder'))}"
       >${esc(draft.systemPrompt)}</textarea>
-
-      <div class="prov-footer">
-        <button
-          class="btn-primary"
-          type="button"
-          data-action="save-provider"
-          data-id="${esc(selected.id)}"
-          ${!dirty || isSaving ? 'disabled' : ''}
-        >${esc(t(state.lang, 'saveBtn'))}</button>
-      </div>
       `
       : `<div class="empty-note">${esc(t(state.lang, 'providerEnabledHint'))}</div>`;
 
+    const footerHtml = enabled
+      ? `
+        <div class="prov-footer">
+          <button
+            class="btn-primary"
+            type="button"
+            data-action="save-provider"
+            data-id="${esc(selected.id)}"
+            ${!dirty || isSaving ? 'disabled' : ''}
+          >${esc(t(state.lang, 'saveBtn'))}</button>
+        </div>
+      `
+      : '';
+
     detailHtml = `
-      <div class="prov-mobile-back">
-        <button class="icon-btn" type="button" data-action="provider-back" aria-label="${esc(t(state.lang, 'backBtn'))}">
-          ${ico('left', 16)}
-        </button>
-        <h2 class="prov-heading" style="margin-bottom:0">${esc(selected.label)}</h2>
-        ${enabled ? refreshModelsBtnHtml : ''}
-        <span class="prov-head-spacer"></span>
-        ${enabledToggleHtml}
+      <div class="prov-scroll">
+        <div class="prov-mobile-back">
+          <button class="icon-btn" type="button" data-action="provider-back" aria-label="${esc(t(state.lang, 'backBtn'))}">
+            ${ico('left', 16)}
+          </button>
+          <h2 class="prov-heading" style="margin-bottom:0">${esc(selected.label)}</h2>
+          <span class="prov-head-spacer"></span>
+          ${enabledToggleHtml}
+        </div>
+        <div class="prov-head-row is-desktop-only">
+          <h2 class="prov-heading" style="margin-bottom:0">${esc(selected.label)}</h2>
+          <span class="prov-head-spacer"></span>
+          ${enabledToggleHtml}
+        </div>
+        ${settingsBodyHtml}
       </div>
-      <div class="prov-head-row is-desktop-only">
-        <h2 class="prov-heading" style="margin-bottom:0">${esc(selected.label)}</h2>
-        ${enabled ? refreshModelsBtnHtml : ''}
-        <span class="prov-head-spacer"></span>
-        ${enabledToggleHtml}
-      </div>
-      ${settingsBodyHtml}
+      ${footerHtml}
     `;
   }
 
