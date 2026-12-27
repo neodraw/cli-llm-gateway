@@ -1,0 +1,52 @@
+// Persistent JSON config store for per-provider defaults, model lock, system prompt, and UI language.
+
+import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
+import path from 'node:path';
+
+import { normalizeGatewayConfig } from './gatewayPure.mjs';
+
+export function createConfigStore(configPath) {
+  let config = normalizeGatewayConfig({});
+  if (configPath) {
+    try {
+      if (fsSync.existsSync(configPath)) {
+        config = normalizeGatewayConfig(JSON.parse(fsSync.readFileSync(configPath, 'utf8')));
+      }
+    } catch {
+      // Ignore corrupted config file and fall back to defaults.
+    }
+  }
+
+  return {
+    get() {
+      return config;
+    },
+    async update(patch) {
+      const merged = {
+        lang: patch?.lang ?? config.lang,
+        providers: { ...config.providers },
+        fallback:
+          patch?.fallback && typeof patch.fallback === 'object'
+            ? { ...config.fallback, ...patch.fallback }
+            : config.fallback,
+        apiKey: patch?.apiKey !== undefined ? patch.apiKey : config.apiKey,
+      };
+      if (patch?.providers && typeof patch.providers === 'object') {
+        for (const [id, val] of Object.entries(patch.providers)) {
+          if (val === null) {
+            delete merged.providers[id];
+          } else if (val && typeof val === 'object') {
+            merged.providers[id] = { ...(merged.providers[id] || {}), ...val };
+          }
+        }
+      }
+      config = normalizeGatewayConfig(merged);
+      if (configPath) {
+        await fs.mkdir(path.dirname(configPath), { recursive: true });
+        await fs.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+      }
+      return config;
+    },
+  };
+}

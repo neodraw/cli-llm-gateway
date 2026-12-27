@@ -1,0 +1,47 @@
+{
+  "name": "cli-llm-gateway",
+  "version": "1.0.0",
+  "description": "Zero-dependency local OpenAI-compatible HTTP gateway and minimalist dashboard for local AI CLI tools (OpenCode, Claude Code, Kiro, Codex, Antigravity, Gemini, Qwen, DeepSeek).",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "cli-llm-gateway": "./src/server.mjs"
+  },
+  "files": [
+    "src/",
+    "ui/",
+    "launchd/",
+    "install-launchd.sh",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "os": [
+    "darwin",
+    "linux",
+    "win32"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "install:autostart": "node src/server.mjs install",
+    "uninstall:autostart": "node src/server.mjs uninstall",
+    "test": "node --test cli-llm-gateway.test.mjs",
+    "prepack": "node --test cli-llm-gateway.test.mjs"
+  },
+  "keywords": [
+    "openai",
+    "llm",
+    "gateway",
+    "proxy",
+    "opencode",
+    "claude-code",
+    "kiro",
+    "codex",
+    "local-first"
+  ]
+}
