@@ -368,14 +368,6 @@ export const MODEL_PRESETS = Object.freeze([
     description: 'Mistral Vibe CLI default model (Mistral Free / Experiment tier)',
   }),
   Object.freeze({
-    id: 'free:mistral-small',
-    aliases: Object.freeze(['mistral:small']),
-    provider: 'mistral',
-    model: 'mistral-small-latest',
-    tier: 'free',
-    description: 'Mistral Vibe — Mistral Small (fast free-tier model)',
-  }),
-  Object.freeze({
     id: 'free:antigravity',
     aliases: Object.freeze(['agy-free', 'antigravity:default']),
     provider: 'antigravity',

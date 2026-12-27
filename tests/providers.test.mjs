@@ -438,6 +438,7 @@ test('[GW-UNIT-23] Kilo Code CLI: preset/prefix routing, invocation (--auto --fo
     'high',
     '--file',
     '/tmp/test.png',
+    '--',
     'Hello Kilo',
   ]);
 
@@ -507,6 +508,7 @@ test('[GW-UNIT-24] Cursor CLI (agent): routing, invocation (-p --output-format s
   assert.equal(invStream.bin, 'agent');
   assert.deepEqual(invStream.args, [
     '-p',
+    '--trust',
     '--output-format',
     'stream-json',
     '--stream-partial-output',
@@ -524,6 +526,7 @@ test('[GW-UNIT-24] Cursor CLI (agent): routing, invocation (-p --output-format s
   });
   assert.deepEqual(invSync.args, [
     '-p',
+    '--trust',
     '--output-format',
     'json',
     '--model',

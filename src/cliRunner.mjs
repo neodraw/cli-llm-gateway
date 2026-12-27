@@ -19,6 +19,7 @@ import {
   parseMistralModelsCache,
   parseOpenCodeModelsOutput,
   parseOutput,
+  stripAnsi,
 } from './gatewayPure.mjs';
 
 export function selectWindowsBinaryCandidate(lines = []) {
@@ -262,6 +263,40 @@ function readOpenCodeGlobalMcpNames() {
   return [];
 }
 
+const MAX_CLI_ERROR_CHARS = 4000;
+
+function trimCliErrorText(text) {
+  const clean = stripAnsi(String(text || '')).trim();
+  if (clean.length <= MAX_CLI_ERROR_CHARS) return clean;
+  return `…${clean.slice(-(MAX_CLI_ERROR_CHARS - 1))}`;
+}
+
+function formatCliFailureDetail(stdout, stderr) {
+  const out = String(stdout || '').trim();
+  const err = String(stderr || '').trim();
+
+  // Extract structured JSONL error events from stdout (e.g. Codex `turn.failed` / `error`),
+  // so stderr deprecation/approval warnings do not mask the real failure reason.
+  if (out) {
+    const lines = out.split(/\r?\n/).reverse();
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('{')) continue;
+      try {
+        const obj = JSON.parse(trimmed);
+        const msg = obj?.error?.message || obj?.message;
+        if (msg && (obj.type === 'error' || obj.type === 'turn.failed' || obj.error)) {
+          return trimCliErrorText(msg);
+        }
+      } catch {
+        // Ignore non-JSON lines.
+      }
+    }
+  }
+
+  return trimCliErrorText(err || out);
+}
+
 export async function runCliProcess({
   provider,
   parsed,
@@ -378,7 +413,8 @@ export async function runCliProcess({
     });
 
     if (code !== 0) {
-      throw new Error(`${provider} failed (exit ${code}): ${(stderr || stdout || '').trim().slice(-800)}`);
+      const errDetail = formatCliFailureDetail(stdout, stderr);
+      throw new Error(`${provider} failed (exit ${code}): ${errDetail}`);
     }
 
     const codexLastMsg = codexOutFile ? await fs.readFile(codexOutFile, 'utf8').catch(() => '') : '';

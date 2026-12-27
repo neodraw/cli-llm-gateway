@@ -146,7 +146,7 @@ test('[GW-UNIT-03] resolveRoute routes by preset, alias, provider:model prefix, 
 
 test('[GW-UNIT-08] buildPresetsList and buildOpenAiModelsList filter by availability', () => {
   const presets = buildPresetsList({ availableProviders: { mistral: true }, onlyAvailable: true });
-  assert.deepEqual(presets.map((p) => p.id), ['free:mistral', 'free:mistral-small']);
+  assert.deepEqual(presets.map((p) => p.id), ['free:mistral']);
 
   const models = buildOpenAiModelsList({ availableProviders: { mistral: true }, filterProvider: 'mistral' });
   assert.ok(models.data.some((m) => m.id === 'free:mistral'));
@@ -466,8 +466,21 @@ test('[GW-UNIT-14] reasoning effort parsing (model ID, API body, provider defaul
   const ocInv = buildInvocation('opencode', dummyParsed, {
     model: 'opencode/muse-ember-1.1-free',
     reasoningEffort: 'low',
+    imagePaths: ['/tmp/img-0.png'],
   });
-  assert.ok(ocInv.args.includes('opencode/muse-ember-1.1-free#low'));
+  assert.deepEqual(ocInv.args, [
+    'run',
+    '--format',
+    'json',
+    '--model',
+    'opencode/muse-ember-1.1-free',
+    '--variant',
+    'low',
+    '--file',
+    '/tmp/img-0.png',
+    '--',
+    'Hi',
+  ]);
 
   const ccInv = buildInvocation('claudecode', dummyParsed, { model: 'sonnet', reasoningEffort: 'high' });
   assert.deepEqual(ccInv.args.slice(ccInv.args.indexOf('--effort'), ccInv.args.indexOf('--effort') + 2), [
@@ -490,7 +503,16 @@ test('[GW-UNIT-14] reasoning effort parsing (model ID, API body, provider defaul
   ]);
 
   const codexInv = buildInvocation('codex', dummyParsed, { model: 'o4-mini', reasoningEffort: 'max' });
-  assert.ok(codexInv.args.includes('model_reasoning_effort=xhigh'));
+  assert.deepEqual(codexInv.args.slice(codexInv.args.indexOf('--effort'), codexInv.args.indexOf('--effort') + 2), [
+    '--effort',
+    'xhigh',
+  ]);
+
+  const codexOffInv = buildInvocation('codex', dummyParsed, { model: 'gpt-6-luna', reasoningEffort: 'off' });
+  assert.deepEqual(codexOffInv.args.slice(codexOffInv.args.indexOf('--effort'), codexOffInv.args.indexOf('--effort') + 2), [
+    '--effort',
+    'none',
+  ]);
 
   // 4. End-to-end provider defaultReasoning & model-suffix override
   const mockDetect = () => ({

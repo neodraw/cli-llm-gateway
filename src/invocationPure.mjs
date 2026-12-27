@@ -102,7 +102,7 @@ function mapReasoningForProvider(provider, reasoningEffort) {
     return level;
   }
   if (provider === 'codex') {
-    if (level === 'off') return 'minimal';
+    if (level === 'off' || level === 'minimal') return 'none';
     if (level === 'max') return 'xhigh';
     return level;
   }
@@ -209,7 +209,7 @@ export function buildInvocation(
     ];
     if (!allowUserConfigs) args.push('--ignore-user-config');
     if (model) args.push('--model', model);
-    if (mappedReasoning) args.push('-c', `model_reasoning_effort=${mappedReasoning}`);
+    if (mappedReasoning) args.push('--effort', mappedReasoning);
     for (const p of imagePaths) args.push('--image', p);
     if (codexOutFile) args.push('--output-last-message', codexOutFile);
     args.push('-');
@@ -246,12 +246,12 @@ export function buildInvocation(
     if (model) args.push('--model', model);
     if (mappedReasoning) args.push('--variant', mappedReasoning);
     for (const p of imagePaths) args.push('--file', p);
-    args.push(parsed.combinedPrompt);
+    args.push('--', parsed.combinedPrompt);
     return { bin, args };
   }
 
   if (provider === 'cursor') {
-    const args = ['-p', '--output-format', streaming ? 'stream-json' : 'json'];
+    const args = ['-p', '--trust', '--output-format', streaming ? 'stream-json' : 'json'];
     if (streaming) args.push('--stream-partial-output');
     if (mode === 'pure') args.push('--mode', 'ask');
     if (model) args.push('--model', model);
@@ -261,11 +261,9 @@ export function buildInvocation(
 
   // Default: opencode
   const args = ['run', '--format', 'json'];
-  if (model) {
-    const ocModel = mappedReasoning && !model.includes('#') ? `${model}#${mappedReasoning}` : model;
-    args.push('--model', ocModel);
-  }
+  if (model) args.push('--model', model);
+  if (mappedReasoning) args.push('--variant', mappedReasoning);
   for (const p of imagePaths) args.push('--file', p);
-  args.push(parsed.combinedPrompt);
+  args.push('--', parsed.combinedPrompt);
   return { bin, args };
 }

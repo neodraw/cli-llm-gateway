@@ -31,11 +31,12 @@ export function bindDashboardEvents({
       }
     }
 
-    if (e.target.closest('[data-stop-backdrop]') && !e.target.closest('[data-action]')) {
+    const stopBackdrop = e.target.closest('[data-stop-backdrop]');
+    const btn = e.target.closest('[data-action]');
+    if (stopBackdrop && (!btn || !stopBackdrop.contains(btn))) {
       return;
     }
 
-    const btn = e.target.closest('[data-action]');
     if (!btn || btn.tagName === 'INPUT') return;
     const action = btn.dataset.action;
 

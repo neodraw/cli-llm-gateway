@@ -43,6 +43,7 @@ import {
 } from "../src/presets.mjs";
 import { DICT, LANG_OPTIONS } from "../ui/i18n.mjs";
 import { renderProvidersTab, isProviderDirty } from "../ui/renderProviders.mjs";
+import { bindDashboardEvents } from "../ui/events.mjs";
 import { renderSettingsTab } from "../ui/renderSettings.mjs";
 import { renderTestTab, resolveTestEffectiveModel } from "../ui/renderTest.mjs";
 import { renderStatsTab } from "../ui/renderStats.mjs";
@@ -210,4 +211,82 @@ test('[GW-UNIT-22] OS-aware install commands, clean copyable syntax, and provide
   const singleHtml = renderProvidersTab({ state: singleState, esc, ico });
   assert.ok(!singleHtml.includes('data-action="select-install-method"'));
   assert.ok(singleHtml.includes('data-action="copy-command"'));
+});
+
+test('[GW-UNIT-25] Model picker: clicking search input inside modal does not trigger backdrop close', () => {
+  const listeners = {};
+  const root = {
+    addEventListener(type, fn) {
+      listeners[type] = fn;
+    },
+    querySelector() {
+      return null;
+    },
+  };
+
+  // Minimal DOM tree: backdrop[data-action=picker-close] > modalCard[data-stop-backdrop] > (searchInput, filterBtn)
+  const backdrop = { tagName: 'DIV', dataset: { action: 'picker-close' }, contains: () => true };
+  const searchInput = { tagName: 'INPUT', dataset: { field: 'pickerSearch' } };
+  const filterBtn = { tagName: 'BUTTON', dataset: { action: 'picker-filter', provider: 'kilo' } };
+  const modalCard = {
+    tagName: 'DIV',
+    dataset: { stopBackdrop: 'true' },
+    contains(node) {
+      return node === modalCard || node === searchInput || node === filterBtn;
+    },
+  };
+
+  searchInput.closest = (sel) => {
+    if (sel === '[data-stop-backdrop]') return modalCard;
+    if (sel === '[data-action]') return backdrop;
+    return null;
+  };
+  filterBtn.closest = (sel) => {
+    if (sel === '[data-stop-backdrop]') return modalCard;
+    if (sel === '[data-action]') return filterBtn;
+    return null;
+  };
+  backdrop.closest = (sel) => (sel === '[data-action]' ? backdrop : null);
+
+  const state = {
+    openInfoId: null,
+    picker: { mode: 'test', providerId: null, currentValue: 'auto', filterProvider: '', query: '', limits: {} },
+  };
+  let renders = 0;
+  const prevDoc = globalThis.document;
+  globalThis.document = { addEventListener() {} };
+
+  try {
+    bindDashboardEvents({
+      root,
+      state,
+      api: {},
+      render: () => {
+        renders += 1;
+      },
+      copyText: () => {},
+      sendTestMessage: () => {},
+      guardUnsavedChanges: (fn) => fn(),
+    });
+
+    // 1. Click provider chip -> filters provider and keeps picker open
+    listeners.click({ target: filterBtn });
+    assert.ok(state.picker);
+    assert.equal(state.picker.filterProvider, 'kilo');
+    assert.equal(renders, 1);
+
+    // 2. Click search input inside modal -> must NOT close picker
+    listeners.click({ target: searchInput });
+    assert.ok(state.picker);
+    assert.equal(state.picker.filterProvider, 'kilo');
+    assert.equal(renders, 1);
+
+    // 3. Click backdrop outside modalCard -> closes picker
+    listeners.click({ target: backdrop });
+    assert.equal(state.picker, null);
+    assert.equal(renders, 2);
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+  }
 });
