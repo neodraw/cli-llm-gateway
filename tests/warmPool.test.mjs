@@ -214,6 +214,14 @@ if (args[0] === 'serve') {
       assert.equal(pool.status().stats.spawned, 1);
       assert.equal(pool.status().stats.hits, 2);
 
+      // Wait for fire-and-forget DELETE requests from r1..r3 to reach pid1 before r4 evicts and kills pid1
+      // (on Windows, TerminateProcess kills pid1 immediately and would make late DELETEs fail process.kill(pid1, 0)).
+      const pid1DeleteDeadline = Date.now() + 500;
+      while (deletedSessions < 3 && Date.now() < pid1DeleteDeadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      assert.equal(deletedSessions, 3);
+
       // Switching toolMode (`pure` -> `safe-web`) MUST evict old daemon and spawn a fresh isolated one.
       const r4 = await pool.run(
         {
