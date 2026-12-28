@@ -14,7 +14,7 @@
     "url": "https://github.com/neodraw/cli-llm-gateway/issues"
   },
   "bin": {
-    "cli-llm-gateway": "./src/server.mjs"
+    "cli-llm-gateway": "src/server.mjs"
   },
   "files": [
     "src/",
