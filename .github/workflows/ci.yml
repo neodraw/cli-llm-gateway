@@ -38,4 +38,65 @@ jobs:
           test -f "$TGZ"
           npx --yes --package="./$TGZ" cli-llm-gateway --version
           npx --yes --package="./$TGZ" cli-llm-gateway --help
-          rm -f "$TGZ"
+
+      - name: Windows global install, HTTP server & Startup .vbs smoke-test
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tgz = (Get-ChildItem -Filter 'cli-llm-gateway-*.tgz' | Select-Object -First 1).FullName
+          if (-not $tgz) { throw 'Packed tarball not found' }
+
+          npm install -g "$tgz"
+          cli-llm-gateway --version
+
+          $env:PORT = '11435'
+          $proc = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'cli-llm-gateway' -NoNewWindow -PassThru
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              Start-Sleep -Milliseconds 300
+              try {
+                $health = Invoke-RestMethod -Uri 'http://127.0.0.1:11435/health' -TimeoutSec 2
+                if ($health.ok -eq $true) { $ready = $true; break }
+              } catch {}
+            }
+            if (-not $ready) { throw 'Server did not become healthy on http://127.0.0.1:11435/health' }
+
+            $ui = Invoke-WebRequest -Uri 'http://127.0.0.1:11435/ui' -TimeoutSec 5
+            if ($ui.StatusCode -ne 200 -or $ui.Content -notmatch 'CLI LLM Gateway') {
+              throw "Unexpected /ui response: status=$($ui.StatusCode)"
+            }
+
+            $models = Invoke-RestMethod -Uri 'http://127.0.0.1:11435/v1/models' -TimeoutSec 5
+            if ($models.object -ne 'list') {
+              throw "Unexpected /v1/models payload"
+            }
+            Write-Host "Windows HTTP smoke-test passed (/health, /ui, /v1/models)"
+          } finally {
+            if ($proc -and -not $proc.HasExited) {
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            }
+            Get-CimInstance Win32_Process -Filter "Name='node.exe' AND CommandLine LIKE '%server.mjs%'" -ErrorAction SilentlyContinue |
+              ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+          }
+
+          $vbs = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup\cli-llm-gateway.vbs'
+          cli-llm-gateway install
+          if (-not (Test-Path $vbs)) { throw "Expected Startup .vbs file at $vbs" }
+          $vbsContent = Get-Content -Raw $vbs
+          if ($vbsContent -notmatch 'WScript\.Shell' -or $vbsContent -notmatch '11435' -or $vbsContent -notmatch 'server\.mjs') {
+            throw "Unexpected .vbs content: $vbsContent"
+          }
+          Write-Host "Windows Startup .vbs verified: $vbs"
+
+          cli-llm-gateway uninstall
+          if (Test-Path $vbs) { throw "Expected Startup .vbs file to be removed after uninstall" }
+          Write-Host "Windows uninstall verified"
+
+          npm uninstall -g cli-llm-gateway
+
+      - name: Cleanup tarball
+        if: always()
+        shell: bash
+        run: rm -f cli-llm-gateway-*.tgz

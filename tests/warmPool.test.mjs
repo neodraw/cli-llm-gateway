@@ -24,6 +24,16 @@ function makeNodeSpawn(scriptMap) {
   };
 }
 
+async function waitForCondition(predicate, timeoutMs = 3000, intervalMs = 10) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const val = predicate();
+    if (val) return val;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  return predicate();
+}
+
 // ---------------------------------------------------------------------------
 // 1. Config normalization & disabled warmPool
 // ---------------------------------------------------------------------------
@@ -337,8 +347,10 @@ process.stdin.on('end', () => {
       assert.equal(r1.content, 'cold: alpha');
       assert.equal(coldRuns, 1);
 
-      // Give background standby a moment to spawn.
-      await new Promise((r) => setTimeout(r, 80));
+      // Wait for background standby to spawn.
+      await waitForCondition(() =>
+        pool.status().active.some((a) => a.provider === 'claudecode' && a.mode === 'standby'),
+      );
       assert.equal(pool.status().active.length, 1);
       assert.equal(pool.status().active[0].mode, 'standby');
 
@@ -362,7 +374,9 @@ process.stdin.on('end', () => {
       assert.equal(pool.status().stats.hits, 1);
       assert.equal(coldRuns, 1);
 
-      await new Promise((r) => setTimeout(r, 80));
+      await waitForCondition(() =>
+        pool.status().active.some((a) => a.provider === 'claudecode' && a.mode === 'standby'),
+      );
 
       // Request 3: claims fresh standby with a DIFFERENT PID (proving 1 process = 1 request isolation).
       const r3 = await pool.run(
@@ -530,7 +544,9 @@ process.stdin.on('end', () => {
         { enabled: true, ttlMs: 60_000 },
       );
       assert.equal(r1.content, 'agy-cold: hello');
-      await new Promise((r) => setTimeout(r, 80));
+      await waitForCondition(() =>
+        pool.status().active.some((a) => a.provider === 'antigravity' && a.mode === 'standby'),
+      );
 
       const r2 = await pool.run(
         {
@@ -858,7 +874,9 @@ process.stdin.on('end', () => {
       );
       assert.equal(m1.content, 'cold-mistral: one');
 
-      await new Promise((r) => setTimeout(r, 80));
+      await waitForCondition(() =>
+        pool.status().active.some((a) => a.provider === 'mistral' && a.mode === 'standby'),
+      );
       const deltas = [];
       const m2 = await pool.run(
         {
@@ -919,7 +937,9 @@ process.stdin.on('end', () => {
           { enabled: true, ttlMs: 60_000 },
         );
         assert.equal(cr1.content, 'cold-cursor: first');
-        await new Promise((r) => setTimeout(r, 80));
+        await waitForCondition(() =>
+          cursorPool.status().active.some((a) => a.provider === 'cursor' && a.mode === 'standby'),
+        );
 
         const crDeltas = [];
         const cr2 = await cursorPool.run(
@@ -1141,8 +1161,7 @@ process.stdin.on('data', (chunk) => {
         { provider: 'mistral', binPath: 'mock-mistral', parsed, toolMode: 'safe-web', allowUserConfigs: false, streaming: true, extendedPath: process.env.PATH, timeoutMs: 5000 },
         { enabled: true, ttlMs: 60_000 },
       );
-      await new Promise((r) => setTimeout(r, 80));
-      const mistralRec = spawned.find((s) => s.bin === 'mock-mistral');
+      const mistralRec = await waitForCondition(() => spawned.find((s) => s.bin === 'mock-mistral'));
       const mistralCold = buildInvocation('mistral', parsed, { binOverride: 'mock-mistral', toolMode: 'safe-web', allowUserConfigs: false, streaming: true });
       assert.ok(mistralRec);
       assert.deepEqual(mistralRec.args, mistralCold.args);
@@ -1155,8 +1174,7 @@ process.stdin.on('data', (chunk) => {
         { provider: 'cursor', binPath: 'mock-cursor', parsed, toolMode: 'safe-web', allowUserConfigs: false, streaming: true, extendedPath: process.env.PATH, timeoutMs: 5000 },
         { enabled: true, ttlMs: 60_000 },
       );
-      await new Promise((r) => setTimeout(r, 80));
-      const cursorRec = spawned.find((s) => s.bin === 'mock-cursor');
+      const cursorRec = await waitForCondition(() => spawned.find((s) => s.bin === 'mock-cursor'));
       const cursorCold = buildInvocation('cursor', parsed, { binOverride: 'mock-cursor', toolMode: 'safe-web', allowUserConfigs: false, streaming: true, promptViaStdin: true });
       assert.ok(cursorRec);
       assert.deepEqual(cursorRec.args, cursorCold.args);
@@ -1168,8 +1186,7 @@ process.stdin.on('data', (chunk) => {
         { provider: 'antigravity', binPath: 'mock-agy', parsed, toolMode: 'safe-web', allowUserConfigs: false, extendedPath: process.env.PATH, timeoutMs: 5000 },
         { enabled: true, ttlMs: 60_000 },
       );
-      await new Promise((r) => setTimeout(r, 80));
-      const agyRec = spawned.find((s) => s.bin === 'mock-agy');
+      const agyRec = await waitForCondition(() => spawned.find((s) => s.bin === 'mock-agy'));
       assert.ok(agyRec);
       assert.ok(agyRec.args.includes('--sandbox'));
       assert.equal(agyRec.args[agyRec.args.indexOf('--mode') + 1], 'plan');
@@ -1179,8 +1196,7 @@ process.stdin.on('data', (chunk) => {
         { provider: 'claudecode', binPath: 'mock-claude', parsed, toolMode: 'pure', allowUserConfigs: false, extendedPath: process.env.PATH, timeoutMs: 5000 },
         { enabled: true, ttlMs: 60_000 },
       );
-      await new Promise((r) => setTimeout(r, 80));
-      const claudeRec = spawned.find((s) => s.bin === 'mock-claude');
+      const claudeRec = await waitForCondition(() => spawned.find((s) => s.bin === 'mock-claude'));
       const claudeCold = buildInvocation('claudecode', parsed, { binOverride: 'mock-claude', toolMode: 'pure', allowUserConfigs: false });
       assert.ok(claudeRec);
       assert.deepEqual(claudeRec.args, claudeCold.args);
