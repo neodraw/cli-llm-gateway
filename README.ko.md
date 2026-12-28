@@ -30,6 +30,8 @@
 | **Kilo Code** | `kilo` | SSE 스트리밍, `--pure` + 거부 설정, 이미지, `--variant`, `kilo/kilo-auto/free` |
 | **Cursor** | `agent` | SSE 스트리밍, `--sandbox enabled --mode ask`, 실시간 모델(`agent --list-models`) |
 
+![CLI LLM Gateway 대시보드 — 공급자](./assets/screenshots/providers.webp)
+
 ## 빠른 시작
 
 ```bash
@@ -71,7 +73,7 @@ print(resp.choices[0].message.content)
 ## 보안 및 격리
 
 - **기본 `127.0.0.1` 바인딩:** `Host` 화이트리스트(DNS Rebinding 차단), 기본 CORS 차단(`/ui → 설정 → 보안`에서 수동 승인), `Content-Type: application/json` 검증.
-- **`pure` 격리 모드:** 모든 CLI는 빈 임시 디렉터리에서 파일/셸 도구가 비활성화된 상태로 실행됩니다.
+- **`pure` 격리 모드:** 모든 CLI는 빈 임시 디렉터리에서 파일/셸 도구가 비활성화된 상태로 실행됩니다. **Antigravity CLI**(`agy`)는 `--sandbox --mode plan`에서도 내장 읽기 전용 웹 검색이 항상 활성화됩니다(파일 쓰기 및 셸 실행은 차단).
 - **Wi-Fi (LAN) 접근:** 24자 이상의 API 키 설정이 필수이며, 관리/설정 API(`/v1/config`, `/v1/admin/*`)는 항상 `localhost`에서만 접근 가능합니다.
 - **환경 변수:** `GATEWAY_HOST`, `PORT`, `GATEWAY_API_KEY`, `GATEWAY_ALLOWED_ORIGINS`, `GATEWAY_MAX_CONCURRENT`, `DEBUG_MODE` (`off`/`errors`/`all`), `WARM_POOL_ENABLED`, `WARM_POOL_TTL_MS`, `TIMEOUT_MS`.
 

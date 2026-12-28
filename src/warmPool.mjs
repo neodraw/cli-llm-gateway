@@ -837,7 +837,9 @@ export function createWarmPool({
         // `codex app-server` does not accept `--ignore-user-config` (exec-only flag),
         // so when `!allowUserConfigs` we isolate CODEX_HOME (auth.json only, no config.toml/plugins/skills)
         // and explicitly override `mcp_servers={}` via `-c`.
-        const args = allowUserConfigs ? ['app-server'] : ['app-server', '-c', 'mcp_servers={}'];
+        const args = allowUserConfigs
+          ? ['app-server', '-c', 'features.shell_tool=false']
+          : ['app-server', '-c', 'features.shell_tool=false', '-c', 'mcp_servers={}'];
         const extraEnv = allowUserConfigs ? null : { CODEX_HOME: await prepareIsolatedCodexHome(runDir) };
         const child = spawnFn(bin, args, {
           cwd: runDir,

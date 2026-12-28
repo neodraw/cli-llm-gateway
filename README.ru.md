@@ -30,6 +30,8 @@
 | **Kilo Code** | `kilo` | Live SSE-стриминг, `--pure` + deny-конфиг, изображения, `--variant`, живые модели, `kilo/kilo-auto/free` |
 | **Cursor** | `agent` | Live SSE-стриминг, `--sandbox enabled --mode ask`, живые модели (`agent --list-models`) |
 
+![Дашборд CLI LLM Gateway — Провайдеры](./assets/screenshots/providers.webp)
+
 ## Быстрый старт
 
 ```bash
@@ -97,7 +99,7 @@ console.log(data.choices[0].message.content);
 ## Изоляция и безопасность
 
 - **Localhost по умолчанию:** бинд на `127.0.0.1`, проверка `Host` (защита от DNS rebinding), строгий `Origin` / CORS (всё чужое режется `403`, одобрение сайтов вручную в `/ui → Настройки → Безопасность`), проверка `Content-Type: application/json`.
-- **Чистый режим `pure` по умолчанию:** каждый CLI запускается в пустой временной директории с отключёнными файловыми и shell-инструментами; для `claude`, `kiro`, `codex`, `opencode` доступен режим `safe-web` (только веб-поиск/чтение).
+- **Чистый режим `pure` по умолчанию:** каждый CLI запускается в пустой временной директории с отключёнными файловыми и shell-инструментами; для `claude`, `kiro`, `codex`, `opencode` доступен режим `safe-web` (только веб-поиск/чтение). У **Antigravity CLI** (`agy`) встроенный read-only веб-поиск доступен всегда, даже в `--sandbox --mode plan` (запись файлов и shell заблокированы).
 - **Wi-Fi (LAN) доступ:** включается в `/ui → Настройки → Безопасность` только при заданном API-ключе (24+ символа). Админка `/v1/config` и `/v1/admin/*` всегда доступны только с `localhost`.
 - **Сброс ключа (только локальный терминал):** `node src/server.mjs show-key`, `node src/server.mjs reset-key`, `node src/server.mjs reset-key --disable`.
 

@@ -27,8 +27,10 @@ Use your locally installed and authenticated AI CLI tools — **Claude Code, Cod
 | **Codex CLI** | `codex` | `exec --json --skip-git-repo-check --sandbox read-only --ephemeral --no-subagents`, `--web-search`, `--ignore-user-config`, `--effort`, images (`--image`), live models (`~/.codex/models_cache.json`), cached token telemetry |
 | **Antigravity CLI** | `agy` | Live SSE streaming (`-p --output-format stream-json`), image paths, live models (`agy models`) |
 | **Mistral Vibe** | `vibe` | Live SSE streaming (`-p --output streaming`), `--max-turns 1` in pure mode, `--thinking`, live models (`~/.vibe/model_catalog_cache.json`), Mistral Free / Experiment tier |
-| **Kilo Code** | `kilo` | Live SSE streaming (`kilo run --auto --format json`), images (`--file ... --`), `--variant`, live models (`kilo models`), built-in Auto Free router (`kilo/kilo-auto/free`) |
+| **Kilo Code** | `kilo` | Live SSE streaming (`kilo run --pure --format json` + deny config), images (`--file ... --`), `--variant`, live models (`kilo models`), built-in Auto Free router (`kilo/kilo-auto/free`) |
 | **Cursor** | `agent` | Live SSE streaming (`agent -p --trust --output-format stream-json --stream-partial-output`), `--mode ask` in pure mode, live models (`agent --list-models`) |
+
+![CLI LLM Gateway Dashboard — Providers](./assets/screenshots/providers.webp)
 
 ## Quick Start
 
@@ -141,7 +143,7 @@ Configure idle TTL (`5 min` / `15 min` / `30 min`), cool down workers on demand,
 
 Every CLI subprocess runs inside an empty temporary directory so local repository files, `CLAUDE.md`, or `AGENTS.md` are never ingested. Fine-grained controls are available per provider in `/ui` → **Providers** (or via `POST /v1/config`):
 
-- **`toolMode` (`pure` | `safe-web`)** — defaults to `pure`, disabling CLI tools (filesystem, shell, MCP, web) for fast, predictable LLM responses (`--tools ""` in Claude Code, `--trust-tools=` in Kiro, `--sandbox read-only --web-search disabled --no-subagents` in Codex, `--max-turns 1` in Mistral Vibe, `--mode ask` in Cursor, `permission: { "*": "deny" }` in OpenCode). Switching a provider to `safe-web` enables read-only web search/fetch only (`WebSearch`/`WebFetch` in Claude Code, `web_search`/`web_fetch` in Kiro, `--web-search live` in Codex, `webfetch`/`websearch` in OpenCode) while keeping local filesystem and shell tools disabled.
+- **`toolMode` (`pure` | `safe-web`)** — defaults to `pure`, disabling CLI tools (filesystem, shell, MCP, web) for fast, predictable LLM responses (`--tools ""` in Claude Code, `--trust-tools=` in Kiro, `--sandbox read-only --web-search disabled --no-subagents` in Codex, `--max-turns 1` in Mistral Vibe, `--mode ask` in Cursor, `permission: { "*": "deny" }` in OpenCode). Switching a provider to `safe-web` enables read-only web search/fetch only (`WebSearch`/`WebFetch` in Claude Code, `web_search`/`web_fetch` in Kiro, `--web-search live` in Codex, `webfetch`/`websearch` in OpenCode) while keeping local filesystem and shell tools disabled. *Note:* **Antigravity CLI** (`agy`) keeps built-in read-only web search available even in `--sandbox --mode plan` (file writes and shell execution remain blocked).
 - **`allowUserConfigs` (`false` | `true`)** — defaults to `false`, isolating API requests from your personal CLI configs and global MCP servers (`--ignore-user-config` in Codex, `OPENCODE_DISABLE_CLAUDE_CODE=1` and disabled global MCPs in OpenCode). Enable per provider if you explicitly want your local CLI config to apply.
 - **Per-provider `enabled` (`true` | `false`)** — selectively disable an installed provider so it is skipped in routing, fallback chains, and `/v1/models` without uninstalling the CLI.
 - **Per-provider `streaming` (`true` | `false`)** — enabled by default for streaming-capable CLIs (`opencode`, `claudecode`, `antigravity`, `mistral`, `kilo`, `cursor`); can be disabled per provider to force 1-shot JSON mode.

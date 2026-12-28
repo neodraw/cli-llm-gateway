@@ -30,6 +30,8 @@ Pensado para **proyectos personales, widgets locales, bots, plugins de Obsidian,
 | **Kilo Code** | `kilo` | Streaming SSE, `--pure` + denegación de herramientas, imágenes, `--variant`, `kilo/kilo-auto/free` |
 | **Cursor** | `agent` | Streaming SSE, `--sandbox enabled --mode ask`, modelos en vivo (`agent --list-models`) |
 
+![Panel CLI LLM Gateway — Proveedores](./assets/screenshots/providers.webp)
+
 ## Inicio rápido
 
 ```bash
@@ -71,7 +73,7 @@ print(resp.choices[0].message.content)
 ## Seguridad y aislamiento
 
 - **Solo `127.0.0.1` por defecto:** lista blanca de `Host` (anti DNS rebinding), CORS bloqueado por defecto (aprobación manual en `/ui → Ajustes → Seguridad`) y validación `Content-Type: application/json`.
-- **Modo `pure`:** cada CLI se ejecuta en un directorio temporal vacío con herramientas de archivos y shell desactivadas.
+- **Modo `pure`:** cada CLI se ejecuta en un directorio temporal vacío con herramientas de archivos y shell desactivadas. **Antigravity CLI** (`agy`) mantiene siempre activa su búsqueda web integrada de solo lectura incluso en `--sandbox --mode plan` (escritura y shell bloqueados).
 - **Acceso Wi-Fi (LAN):** exige clave API (24+ caracteres). `/v1/config` y `/v1/admin/*` son siempre exclusivos de `localhost`.
 - **Variables de entorno:** `GATEWAY_HOST`, `PORT`, `GATEWAY_API_KEY`, `GATEWAY_ALLOWED_ORIGINS`, `GATEWAY_MAX_CONCURRENT`, `DEBUG_MODE` (`off`/`errors`/`all`), `WARM_POOL_ENABLED`, `WARM_POOL_TTL_MS`, `TIMEOUT_MS`.
 

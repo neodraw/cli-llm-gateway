@@ -275,6 +275,8 @@ export function buildInvocation(
       'read-only',
       '--ephemeral',
       '--no-subagents',
+      '-c',
+      'features.shell_tool=false',
       '--web-search',
       mode === 'safe-web' ? 'live' : 'disabled',
     ];

@@ -102,6 +102,7 @@ if (args[0] === 'serve') {
     let sesSeq = 0;
     let deletedSessions = 0;
     let abortedSessions = 0;
+    let onHangReached = null;
     const mockFetch = async (url, opts = {}) => {
       const u = new URL(url);
       const stateFile = path.join(tmpDir, `serve-${u.port}.json`);
@@ -124,6 +125,7 @@ if (args[0] === 'serve') {
         const body = JSON.parse(opts.body || '{}');
         const prompt = body.parts?.[0]?.text || '';
         if (prompt === '__HANG__') {
+          if (typeof onHangReached === 'function') onHangReached();
           await new Promise((_, reject) => {
             opts.signal?.addEventListener('abort', () => reject(new Error('Aborted')), { once: true });
           });
@@ -234,7 +236,7 @@ if (args[0] === 'serve') {
 
       // Client abort on a hanging request must reject cleanly WITHOUT killing the warm daemon.
       const ac = new AbortController();
-      setTimeout(() => ac.abort(), 60);
+      onHangReached = () => setTimeout(() => ac.abort(), 15);
       await assert.rejects(
         () =>
           pool.run(
@@ -254,6 +256,11 @@ if (args[0] === 'serve') {
           ),
         /Client disconnected/,
       );
+      // Wait briefly for fire-and-forget DELETE requests from finally{} to settle on slower CI runners.
+      const deleteDeadline = Date.now() + 500;
+      while (deletedSessions < 4 && Date.now() < deleteDeadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
       assert.equal(pool.status().active.length, 1);
       assert.equal(pool.status().stats.fallbacks, 0);
       assert.ok(abortedSessions >= 1);
@@ -1172,14 +1179,16 @@ process.stdin.on('data', (chunk) => {
       assert.ok(claudeRec.args.includes('--strict-mcp-config'));
       assert.ok(claudeRec.args.includes('--setting-sources'));
 
-      // 7. Codex app-server: isolated CODEX_HOME (no config.toml) + -c mcp_servers={} + thread webSearch=disabled
+      // 7. Codex app-server: isolated CODEX_HOME (no config.toml) + -c features.shell_tool=false + -c mcp_servers={} + thread webSearch=disabled
+      const cdxCold = buildInvocation('codex', parsed, { binOverride: 'mock-codex', toolMode: 'pure', allowUserConfigs: false });
+      assert.ok(cdxCold.args.includes('features.shell_tool=false'));
       const cdxRes = await pool.run(
         { provider: 'codex', binPath: 'mock-codex', parsed, toolMode: 'pure', allowUserConfigs: false, extendedPath: process.env.PATH, timeoutMs: 5000 },
         { enabled: true, ttlMs: 60_000 },
       );
       const codexRec = spawned.find((s) => s.bin === 'mock-codex');
       assert.ok(codexRec);
-      assert.deepEqual(codexRec.args, ['app-server', '-c', 'mcp_servers={}']);
+      assert.deepEqual(codexRec.args, ['app-server', '-c', 'features.shell_tool=false', '-c', 'mcp_servers={}']);
       assert.ok(codexRec.env.CODEX_HOME && codexRec.env.CODEX_HOME.startsWith(codexRec.cwd));
       const threadParams = JSON.parse(cdxRes.content);
       assert.equal(threadParams.sandbox, 'read-only');

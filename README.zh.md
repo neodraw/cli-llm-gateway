@@ -30,6 +30,8 @@
 | **Kilo Code** | `kilo` | SSE 流式输出、`--pure` + 拒绝工具配置、图片、`--variant`、`kilo/kilo-auto/free` |
 | **Cursor** | `agent` | SSE 流式输出、`--sandbox enabled --mode ask`、实时模型列表（`agent --list-models`） |
 
+![CLI LLM Gateway 控制台 — 提供商](./assets/screenshots/providers.webp)
+
 ## 快速开始
 
 ```bash
@@ -92,7 +94,7 @@ console.log(data.choices[0].message.content);
 ## 隔离与安全设计
 
 - **默认仅绑定 `127.0.0.1`：** 白名单校验 `Host`（防止 DNS Rebinding），默认关闭 CORS（跨站请求返回 `403`，可在 `/ui → 设置 → 安全` 手动批准），强制校验 `Content-Type: application/json`。
-- **默认纯 LLM 隔离（`pure` 模式）：** 每个 CLI 子进程在空临时目录运行，禁用本地文件系统和 Shell 工具；支持为 `claude` / `kiro` / `codex` / `opencode` 切换 `safe-web` 只读网页检索模式。
+- **默认纯 LLM 隔离（`pure` 模式）：** 每个 CLI 子进程在空临时目录运行，禁用本地文件系统和 Shell 工具；支持为 `claude` / `kiro` / `codex` / `opencode` 切换 `safe-web` 只读网页检索模式。**Antigravity CLI**（`agy`）在 `--sandbox --mode plan` 下始终内置只读网页搜索（文件写入与 Shell 执行仍被阻止）。
 - **局域网（Wi-Fi）访问：** 必须先设置 24 位以上 API Key 才能开启；管理与配置接口（`/v1/config`、`/v1/admin/*`）始终仅限本机 `localhost` 访问。
 - **本机密钥管理（无 HTTP 重置接口）：** `node src/server.mjs show-key`、`reset-key`、`reset-key --disable`。
 
