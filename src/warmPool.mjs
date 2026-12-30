@@ -472,6 +472,14 @@ export function createWarmPool({
         .trim();
 
       if (!text) {
+        const infoErr = data?.info?.error;
+        const errDetail =
+          typeof infoErr === 'string'
+            ? infoErr
+            : infoErr?.data?.message || infoErr?.message || infoErr?.name || '';
+        if (errDetail) {
+          throw new Error(`${provider} serve error: ${String(errDetail).slice(0, 300)}`);
+        }
         throw new Error(`${provider} serve returned empty text`);
       }
 
